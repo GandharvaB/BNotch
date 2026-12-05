@@ -1,30 +1,74 @@
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use block2::RcBlock;
+use core_foundation::array::CFArray;
+use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{msg_send, sel, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidChangeScreenParametersNotification, NSColor, NSEvent, NSEventMask,
-    NSMainMenuWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowOrderingMode, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSMainMenuWindowLevel, NSRunningApplication, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
     NSWorkspaceDidWakeNotification,
 };
+use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore};
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+    NSDate, NSError, NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize,
+    NSString,
 };
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc;
 
+use crate::artwork::ArtworkPaletteCache;
+use crate::ics;
 use crate::platform::{
-    AccessibilityCallback, CursorWakeCallback, PlatformBackend, RepositionCallback,
+    AccessibilityCallback, CalendarProvider, CursorWakeCallback, HudProvider, MediaProvider,
+    NotificationProvider, PlatformBackend, PlatformProviders, PowerProvider, ProviderFuture,
+    RepositionCallback, SystemProvider,
+};
+use crate::provider_types::{
+    CalendarEvent, CalendarInfo, CalendarSnapshot, HudKind, HudSnapshot, MediaControlCommand,
+    MediaSnapshot, NotificationSnapshot, PermissionKind, PermissionState, PowerSnapshot,
+    ProviderState, SystemSnapshot,
 };
 use crate::types::{
     DisplayInfo, GlassCapabilities, GlassRegionConfig, GlassTier, LogicalPoint, LogicalRect,
 };
+
+const OS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const APPLESCRIPT_POLL_INTERVAL: Duration = Duration::from_millis(1200);
+const POWER_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const SYSTEM_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOPSCopyPowerSourcesInfo() -> CFTypeRef;
+    fn IOPSCopyPowerSourcesList(blob: CFTypeRef) -> CFTypeRef;
+    fn IOPSGetPowerSourceDescription(blob: CFTypeRef, ps: *const c_void) -> CFTypeRef;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
+}
 
 #[allow(dead_code)]
 struct SendObserver(Retained<AnyObject>);
@@ -204,9 +248,7 @@ fn ensure_or_update_glass_view(
         return Ok(());
     }
 
-    let bounds = config
-        .bounds
-        .unwrap_or(LogicalRect::new(0.0, 0.0, 0.0, 0.0));
+    let bounds = config.bounds.unwrap_or(LogicalRect::new(0.0, 0.0, 0.0, 0.0));
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         if let Some(existing) = guard.as_ref() {
             existing.0.setHidden(true);
@@ -312,7 +354,6 @@ fn configure_ns_window(ns_window_ptr: *mut c_void) -> Result<(), String> {
     unsafe {
         let ns_window = ptr.as_ref();
 
-        // Install zero-ivar non-activating subclass so clicking never steals focus.
         let obj: &AnyObject = ptr.cast().as_ref();
         let current_class = obj.class();
         let target_class = ensure_non_activating_subclass(current_class);
@@ -329,7 +370,6 @@ fn configure_ns_window(ns_window_ptr: *mut c_void) -> Result<(), String> {
         ns_window.setHidesOnDeactivate(false);
         ns_window.setCanHide(false);
 
-        // Sit cleanly above the macOS menu bar and fullscreen spaces.
         ns_window.setLevel(NSMainMenuWindowLevel + 3);
         ns_window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -461,7 +501,6 @@ impl PlatformBackend for MacosBackend {
                     .lock()
                     .map_err(|_| "observer lock poisoned".to_string())?;
 
-                // 1. Display / resolution / notch parameter changes
                 let default_center = NSNotificationCenter::defaultCenter();
                 let repo_cb_1 = on_reposition.clone();
                 let screen_block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
@@ -477,7 +516,6 @@ impl PlatformBackend for MacosBackend {
                 };
                 list.push(SendObserver(screen_obs.into()));
 
-                // 2. System sleep/wake
                 let ws_center = NSWorkspace::sharedWorkspace().notificationCenter();
                 let repo_cb_2 = on_reposition;
                 let wake_block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
@@ -493,7 +531,6 @@ impl PlatformBackend for MacosBackend {
                 };
                 list.push(SendObserver(wake_obs.into()));
 
-                // 3. Accessibility display preference changes (Reduce Transparency / Contrast / Motion)
                 let a11y_block = RcBlock::new(move |_notif: NonNull<NSNotification>| {
                     on_accessibility_change();
                 });
@@ -507,7 +544,6 @@ impl PlatformBackend for MacosBackend {
                 };
                 list.push(SendObserver(a11y_obs.into()));
 
-                // 4. Global mouse-move monitor (wakes the <=60 Hz poller when cursor moves)
                 let mask = NSEventMask::MouseMoved
                     | NSEventMask::LeftMouseDragged
                     | NSEventMask::RightMouseDragged;
@@ -575,5 +611,1029 @@ impl PlatformBackend for MacosBackend {
             })
             .map_err(|e| format!("run_on_main_thread failed: {e}"))?;
         Ok(())
+    }
+
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
+        let target = match kind {
+            PermissionKind::Calendar => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+            }
+            PermissionKind::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            PermissionKind::Notifications => {
+                return Err("Notifications permission is Windows-only".into());
+            }
+        };
+
+        std::process::Command::new("/usr/bin/open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("failed to open System Settings: {e}"))?;
+        Ok(())
+    }
+
+    fn create_providers(&self, app: &AppHandle) -> PlatformProviders {
+        let adapter_paths = resolve_mediaremote_adapter_paths(app);
+        let artwork_cache = Arc::new(ArtworkPaletteCache::default());
+        PlatformProviders {
+            media: Arc::new(MacosMediaProvider {
+                adapter_paths,
+                artwork_cache,
+            }),
+            calendar: Arc::new(MacosCalendarProvider),
+            power: Arc::new(MacosPowerProvider),
+            notifications: Arc::new(MacosNotificationProvider),
+            system: Arc::new(MacosSystemProvider),
+            hud: Arc::new(MacosHudProvider),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AdapterPaths {
+    script: PathBuf,
+    framework: PathBuf,
+}
+
+fn resolve_mediaremote_adapter_paths(app: &AppHandle) -> Option<AdapterPaths> {
+    let mut candidates = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("mediaremote-adapter"));
+    }
+    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/mediaremote-adapter"));
+
+    for dir in candidates {
+        let script = dir.join("mediaremote-adapter.pl");
+        let framework = dir.join("MediaRemoteAdapter.framework");
+        if script.exists() && framework.exists() {
+            return Some(AdapterPaths { script, framework });
+        }
+    }
+    None
+}
+
+struct MacosMediaProvider {
+    adapter_paths: Option<AdapterPaths>,
+    artwork_cache: Arc<ArtworkPaletteCache>,
+}
+
+impl MacosMediaProvider {
+    async fn query_adapter_once(&self, paths: &AdapterPaths) -> Result<Option<MediaSnapshot>, String> {
+        let output = tokio::time::timeout(
+            OS_CALL_TIMEOUT,
+            tokio::process::Command::new("/usr/bin/perl")
+                .arg(&paths.script)
+                .arg(&paths.framework)
+                .arg("get")
+                .output(),
+        )
+        .await
+        .map_err(|_| "mediaremote-adapter get timed out".to_string())?
+        .map_err(|e| format!("failed to spawn /usr/bin/perl: {e}"))?;
+
+        if !output.status.success() {
+            return Err("mediaremote-adapter exited non-zero".into());
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() || trimmed == "null" {
+            return Ok(None);
+        }
+
+        let val: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid adapter JSON: {e}"))?;
+        Ok(parse_mediaremote_json(&val, &self.artwork_cache))
+    }
+
+    async fn query_applescript_once(&self) -> Result<Option<MediaSnapshot>, String> {
+        let running = detect_running_media_app();
+        let Some(app_kind) = running else {
+            return Ok(None);
+        };
+
+        let script = match app_kind {
+            RunningMediaApp::Spotify => {
+                r#"tell application "Spotify"
+                    if it is running then
+                        set pState to (player state as text)
+                        set tName to name of current track
+                        set tArtist to artist of current track
+                        set tAlbum to album of current track
+                        set tDur to (duration of current track) / 1000
+                        set tPos to player position
+                        return pState & "||" & tName & "||" & tArtist & "||" & tAlbum & "||" & tDur & "||" & tPos
+                    end if
+                end tell"#
+            }
+            RunningMediaApp::Music => {
+                r#"tell application "Music"
+                    if it is running then
+                        set pState to (player state as text)
+                        set tName to name of current track
+                        set tArtist to artist of current track
+                        set tAlbum to album of current track
+                        set tDur to duration of current track
+                        set tPos to player position
+                        return pState & "||" & tName & "||" & tArtist & "||" & tAlbum & "||" & tDur & "||" & tPos
+                    end if
+                end tell"#
+            }
+        };
+
+        let out = tokio::time::timeout(
+            Duration::from_millis(1500),
+            tokio::process::Command::new("/usr/bin/osascript")
+                .arg("-e")
+                .arg(script)
+                .output(),
+        )
+        .await
+        .map_err(|_| "osascript media poll timed out".to_string())?
+        .map_err(|e| format!("osascript failed: {e}"))?;
+
+        if !out.status.success() {
+            return Ok(None);
+        }
+
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let parts: Vec<&str> = text.split("||").collect();
+        if parts.len() < 6 {
+            return Ok(None);
+        }
+
+        let title = parts[1].to_string();
+        let artist = parts[2].to_string();
+        let album = parts[3].to_string();
+        let duration_sec = parts[4].parse::<f64>().unwrap_or(0.0);
+        let position_sec = parts[5].parse::<f64>().unwrap_or(0.0);
+        let is_playing = parts[0].eq_ignore_ascii_case("playing");
+        let source_app = match app_kind {
+            RunningMediaApp::Spotify => "Spotify".to_string(),
+            RunningMediaApp::Music => "Music".to_string(),
+        };
+
+        Ok(Some(MediaSnapshot {
+            track_id: format!("{source_app}:{artist}:{title}"),
+            title,
+            artist,
+            album,
+            artwork_data_url: None,
+            dominant_color: None,
+            accent_color: None,
+            duration_sec,
+            position_sec,
+            is_playing,
+            source_app,
+            can_play_pause: true,
+            can_next: true,
+            can_previous: true,
+            can_seek: true,
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RunningMediaApp {
+    Spotify,
+    Music,
+}
+
+fn detect_running_media_app() -> Option<RunningMediaApp> {
+    let spotify_id = NSString::from_str("com.spotify.client");
+    if !NSRunningApplication::runningApplicationsWithBundleIdentifier(&spotify_id).is_empty() {
+        return Some(RunningMediaApp::Spotify);
+    }
+    let music_id = NSString::from_str("com.apple.Music");
+    if !NSRunningApplication::runningApplicationsWithBundleIdentifier(&music_id).is_empty() {
+        return Some(RunningMediaApp::Music);
+    }
+    None
+}
+
+fn parse_mediaremote_json(
+    raw: &serde_json::Value,
+    cache: &ArtworkPaletteCache,
+) -> Option<MediaSnapshot> {
+    let payload = raw.get("payload").unwrap_or(raw);
+    if payload.is_null() {
+        return None;
+    }
+
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let artist = payload
+        .get("artist")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+
+    let album = payload
+        .get("album")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let duration_sec = payload
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let position_sec = payload
+        .get("elapsedTime")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let is_playing = payload
+        .get("playing")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let source_app = payload
+        .get("bundleIdentifier")
+        .and_then(|v| v.as_str())
+        .unwrap_or("macOS Media")
+        .to_string();
+    let track_id = format!("{source_app}:{artist}:{title}:{album}");
+
+    let mime = payload
+        .get("artworkMimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("image/jpeg");
+    let artwork_b64 = payload.get("artworkData").and_then(|v| v.as_str());
+
+    let (artwork_data_url, dominant_color, accent_color) = match artwork_b64 {
+        Some(b64) if !b64.is_empty() => {
+            let palette = if let Some(cached) = cache.get_cached(&track_id) {
+                Some(cached)
+            } else if let Ok(bytes) = BASE64_STANDARD.decode(b64) {
+                cache.get_or_extract(&track_id, &bytes).ok()
+            } else {
+                None
+            };
+            (
+                Some(format!("data:{mime};base64,{b64}")),
+                palette.as_ref().map(|p| p.dominant.clone()),
+                palette.as_ref().map(|p| p.accent.clone()),
+            )
+        }
+        _ => (None, None, None),
+    };
+
+    Some(MediaSnapshot {
+        track_id,
+        title,
+        artist,
+        album,
+        artwork_data_url,
+        dominant_color,
+        accent_color,
+        duration_sec,
+        position_sec,
+        is_playing,
+        source_app,
+        can_play_pause: true,
+        can_next: true,
+        can_previous: true,
+        can_seek: duration_sec > 0.0,
+    })
+}
+
+fn empty_media_snapshot() -> MediaSnapshot {
+    MediaSnapshot {
+        track_id: String::new(),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        artwork_data_url: None,
+        dominant_color: None,
+        accent_color: None,
+        duration_sec: 0.0,
+        position_sec: 0.0,
+        is_playing: false,
+        source_app: String::new(),
+        can_play_pause: false,
+        can_next: false,
+        can_previous: false,
+        can_seek: false,
+    }
+}
+
+impl MediaProvider for MacosMediaProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<MediaSnapshot>> {
+        Box::pin(async move {
+            if let Some(paths) = &self.adapter_paths {
+                if let Ok(maybe_snap) = self.query_adapter_once(paths).await {
+                    return ProviderState::Ready {
+                        data: maybe_snap.unwrap_or_else(empty_media_snapshot),
+                    };
+                }
+            }
+
+            match self.query_applescript_once().await {
+                Ok(Some(snap)) => ProviderState::Ready { data: snap },
+                Ok(None) if self.adapter_paths.is_none() => ProviderState::Unavailable {
+                    reason: "MediaRemoteAdapter.framework is not built; start Music or Spotify for AppleScript fallback".into(),
+                    fix_hint: "Run scripts/setup-mediaremote-adapter.sh to enable system & browser media on macOS 15.4+".into(),
+                    permission: None,
+                },
+                Ok(None) => ProviderState::Ready {
+                    data: empty_media_snapshot(),
+                },
+                Err(err) => ProviderState::Unavailable {
+                    reason: err,
+                    fix_hint: "Allow Automation permission for Music/Spotify or install MediaRemoteAdapter".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn control(&self, cmd: MediaControlCommand) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            if let Some(paths) = &self.adapter_paths {
+                let mut command = tokio::process::Command::new("/usr/bin/perl");
+                command.arg(&paths.script).arg(&paths.framework);
+                match cmd {
+                    MediaControlCommand::Play => {
+                        command.args(["send", "play"]);
+                    }
+                    MediaControlCommand::Pause => {
+                        command.args(["send", "pause"]);
+                    }
+                    MediaControlCommand::Next => {
+                        command.args(["send", "nextTrack"]);
+                    }
+                    MediaControlCommand::Previous => {
+                        command.args(["send", "previousTrack"]);
+                    }
+                    MediaControlCommand::Seek { position_sec } => {
+                        command.args(["seek", &format!("{position_sec:.2}")]);
+                    }
+                }
+                let out = tokio::time::timeout(OS_CALL_TIMEOUT, command.output())
+                    .await
+                    .map_err(|_| "media control timed out".to_string())?
+                    .map_err(|e| format!("failed to run adapter control: {e}"))?;
+                if out.status.success() {
+                    return Ok(());
+                }
+            }
+
+            let Some(app) = detect_running_media_app() else {
+                return Err("No active Music or Spotify player detected".into());
+            };
+            let app_name = match app {
+                RunningMediaApp::Spotify => "Spotify",
+                RunningMediaApp::Music => "Music",
+            };
+            let action = match cmd {
+                MediaControlCommand::Play => format!(r#"tell application "{app_name}" to play"#),
+                MediaControlCommand::Pause => format!(r#"tell application "{app_name}" to pause"#),
+                MediaControlCommand::Next => {
+                    format!(r#"tell application "{app_name}" to next track"#)
+                }
+                MediaControlCommand::Previous => {
+                    format!(r#"tell application "{app_name}" to previous track"#)
+                }
+                MediaControlCommand::Seek { position_sec } => {
+                    format!(r#"tell application "{app_name}" to set player position to {position_sec:.2}"#)
+                }
+            };
+
+            let out = tokio::time::timeout(
+                OS_CALL_TIMEOUT,
+                tokio::process::Command::new("/usr/bin/osascript")
+                    .arg("-e")
+                    .arg(action)
+                    .output(),
+            )
+            .await
+            .map_err(|_| "osascript media control timed out".to_string())?
+            .map_err(|e| format!("osascript control failed: {e}"))?;
+
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<MediaSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        let adapter_paths = self.adapter_paths.clone();
+        let cache = self.artwork_cache.clone();
+
+        Box::pin(async move {
+            tokio::spawn(async move {
+                // 1. Primary path: stream JSON lines from mediaremote-adapter via /usr/bin/perl
+                if let Some(paths) = &adapter_paths {
+                    if let Ok(mut child) = tokio::process::Command::new("/usr/bin/perl")
+                        .arg(&paths.script)
+                        .arg(&paths.framework)
+                        .arg("stream")
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true)
+                        .spawn()
+                    {
+                        if let Some(stdout) = child.stdout.take() {
+                            let mut lines = BufReader::new(stdout).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+                                {
+                                    let snap = parse_mediaremote_json(&val, &cache)
+                                        .unwrap_or_else(empty_media_snapshot);
+                                    if tx.send(ProviderState::Ready { data: snap }).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Fallback path: bounded AppleScript polling (>= 500 ms) for Music & Spotify
+                let fallback_provider = MacosMediaProvider {
+                    adapter_paths,
+                    artwork_cache: cache,
+                };
+                let mut last_state: Option<ProviderState<MediaSnapshot>> = None;
+                loop {
+                    let next = fallback_provider.snapshot().await;
+                    if last_state.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last_state = Some(next);
+                    }
+                    tokio::time::sleep(APPLESCRIPT_POLL_INTERVAL).await;
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct MacosCalendarProvider;
+
+fn map_ek_auth_status(status: EKAuthorizationStatus) -> PermissionState {
+    if status == EKAuthorizationStatus::FullAccess {
+        PermissionState::Granted
+    } else if status == EKAuthorizationStatus::Denied {
+        PermissionState::Denied
+    } else if status == EKAuthorizationStatus::Restricted {
+        PermissionState::Restricted
+    } else if status == EKAuthorizationStatus::WriteOnly {
+        PermissionState::Denied
+    } else {
+        PermissionState::NotDetermined
+    }
+}
+
+impl CalendarProvider for MacosCalendarProvider {
+    fn list_calendars(&self) -> ProviderFuture<'_, ProviderState<Vec<CalendarInfo>>> {
+        Box::pin(async move {
+            let status = self.permission_state().await;
+            if status != PermissionState::Granted {
+                return ProviderState::Unavailable {
+                    reason: "Calendar access not granted".into(),
+                    fix_hint: "Enable Calendar access in System Settings -> Privacy & Security -> Calendars".into(),
+                    permission: Some(PermissionKind::Calendar),
+                };
+            }
+
+            let res = tokio::time::timeout(
+                OS_CALL_TIMEOUT,
+                tokio::task::spawn_blocking(|| unsafe {
+                    let store = EKEventStore::new();
+                    let cals = store.calendarsForEntityType(EKEntityType::Event);
+                    let mut out = Vec::with_capacity(cals.count());
+                    for idx in 0..cals.count() {
+                        let cal = cals.objectAtIndex(idx);
+                        out.push(CalendarInfo {
+                            id: cal.calendarIdentifier().to_string(),
+                            title: cal.title().to_string(),
+                            color: None,
+                            source: "eventkit".into(),
+                        });
+                    }
+                    out
+                }),
+            )
+            .await;
+
+            match res {
+                Ok(Ok(cals)) => ProviderState::Ready { data: cals },
+                _ => ProviderState::Unavailable {
+                    reason: "Timed out querying macOS EventKit calendars".into(),
+                    fix_hint: "Check Calendar permissions in System Settings".into(),
+                    permission: Some(PermissionKind::Calendar),
+                },
+            }
+        })
+    }
+
+    fn list_events(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        ics_urls: &[String],
+    ) -> ProviderFuture<'_, ProviderState<CalendarSnapshot>> {
+        let urls = ics_urls.to_vec();
+        Box::pin(async move {
+            let status = self.permission_state().await;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+
+            let mut calendars = Vec::new();
+            let mut events = Vec::new();
+
+            if status == PermissionState::Granted {
+                let res = tokio::time::timeout(
+                    OS_CALL_TIMEOUT,
+                    tokio::task::spawn_blocking(move || unsafe {
+                        let store = EKEventStore::new();
+                        let ek_cals = store.calendarsForEntityType(EKEntityType::Event);
+                        let mut cals = Vec::with_capacity(ek_cals.count());
+                        for idx in 0..ek_cals.count() {
+                            let cal = ek_cals.objectAtIndex(idx);
+                            cals.push(CalendarInfo {
+                                id: cal.calendarIdentifier().to_string(),
+                                title: cal.title().to_string(),
+                                color: None,
+                                source: "eventkit".into(),
+                            });
+                        }
+
+                        let start_date = NSDate::dateWithTimeIntervalSince1970(start_ms as f64 / 1000.0);
+                        let end_date = NSDate::dateWithTimeIntervalSince1970(end_ms as f64 / 1000.0);
+                        let predicate = store.predicateForEventsWithStartDate_endDate_calendars(
+                            &start_date,
+                            &end_date,
+                            None,
+                        );
+                        let ek_events = store.eventsMatchingPredicate(&predicate);
+                        let mut out_events = Vec::with_capacity(ek_events.count());
+                        for idx in 0..ek_events.count() {
+                            let ev = ek_events.objectAtIndex(idx);
+                            let s_ms = (ev.startDate().timeIntervalSince1970() * 1000.0).round() as i64;
+                            let e_ms = (ev.endDate().timeIntervalSince1970() * 1000.0).round() as i64;
+                            let cal = ev.calendar();
+                            let cal_id = cal
+                                .as_ref()
+                                .map(|c| c.calendarIdentifier().to_string())
+                                .unwrap_or_else(|| "eventkit".into());
+                            let cal_name = cal
+                                .as_ref()
+                                .map(|c| c.title().to_string())
+                                .unwrap_or_else(|| "Calendar".into());
+                            let is_live = now_ms >= s_ms && now_ms < e_ms;
+                            let delta = s_ms - now_ms;
+                            let starts_soon = delta > 0 && delta <= 15 * 60 * 1000;
+
+                            out_events.push(CalendarEvent {
+                                id: ev
+                                    .eventIdentifier()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("ek-{idx}-{s_ms}")),
+                                calendar_id: cal_id,
+                                calendar_name: cal_name,
+                                title: ev.title().to_string(),
+                                start_ms: s_ms,
+                                end_ms: e_ms,
+                                all_day: ev.isAllDay(),
+                                location: ev.location().map(|s| s.to_string()),
+                                url: ev.URL().and_then(|u| u.absoluteString().map(|s| s.to_string())),
+                                color: None,
+                                is_live,
+                                starts_soon,
+                            });
+                        }
+                        (cals, out_events)
+                    }),
+                )
+                .await;
+
+                if let Ok(Ok((ek_cals, ek_evts))) = res {
+                    calendars.extend(ek_cals);
+                    events.extend(ek_evts);
+                }
+            }
+
+            // Merge optional user-added ICS URLs
+            for (idx, url) in urls.iter().enumerate() {
+                if let Ok(body) = ics::fetch_ics_url(url).await {
+                    let cal_id = format!("ics-{idx}");
+                    let (info, mut ics_evts) =
+                        ics::parse_ics_events(&cal_id, "ICS Feed", &body, start_ms, end_ms, now_ms);
+                    calendars.push(info);
+                    events.append(&mut ics_evts);
+                }
+            }
+
+            if status != PermissionState::Granted && urls.is_empty() {
+                return ProviderState::Unavailable {
+                    reason: "Calendar permission is not granted".into(),
+                    fix_hint: "Grant Calendar access or add an ICS URL in Calendar settings".into(),
+                    permission: Some(PermissionKind::Calendar),
+                };
+            }
+
+            events.sort_by_key(|e| e.start_ms);
+            ProviderState::Ready {
+                data: CalendarSnapshot { calendars, events },
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            let status = unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) };
+            map_ek_auth_status(status)
+        })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            let current = self.permission_state().await;
+            if current == PermissionState::Granted {
+                return PermissionState::Granted;
+            }
+
+            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+            let tx_slot = Arc::new(Mutex::new(Some(tx)));
+
+            std::thread::spawn(move || unsafe {
+                let store = EKEventStore::new();
+                let tx_clone = tx_slot.clone();
+                let block = RcBlock::new(move |granted: Bool, _err: *mut NSError| {
+                    if let Ok(mut guard) = tx_clone.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(granted.as_bool());
+                        }
+                    }
+                });
+                let ptr = (&*block as *const block2::DynBlock<dyn Fn(Bool, *mut NSError)>).cast_mut();
+                store.requestFullAccessToEventsWithCompletion(ptr);
+            });
+
+            let granted = tokio::time::timeout(Duration::from_secs(30), rx)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(false);
+
+            if granted {
+                PermissionState::Granted
+            } else {
+                self.permission_state().await
+            }
+        })
+    }
+}
+
+struct MacosPowerProvider;
+
+fn read_macos_power_sync() -> Result<PowerSnapshot, String> {
+    unsafe {
+        let info_ref = IOPSCopyPowerSourcesInfo();
+        if info_ref.is_null() {
+            return Err("IOPSCopyPowerSourcesInfo returned null".into());
+        }
+
+        let list_ref = IOPSCopyPowerSourcesList(info_ref);
+        if list_ref.is_null() {
+            CFRelease(info_ref);
+            return Err("IOPSCopyPowerSourcesList returned null".into());
+        }
+
+        let array: CFArray = CFArray::wrap_under_create_rule(list_ref.cast());
+        let mut snap = PowerSnapshot {
+            has_battery: false,
+            battery_percent: None,
+            is_charging: false,
+            on_ac_power: true,
+            time_remaining_min: None,
+        };
+
+        for elem in array.iter() {
+            let desc_ref = IOPSGetPowerSourceDescription(info_ref, *elem);
+            if desc_ref.is_null() {
+                continue;
+            }
+            let dict: CFDictionary = CFDictionary::wrap_under_get_rule(desc_ref.cast());
+            let cur = cf_dict_i32(&dict, "Current Capacity");
+            let max = cf_dict_i32(&dict, "Max Capacity").unwrap_or(100).max(1);
+            let charging = cf_dict_bool(&dict, "Is Charging").unwrap_or(false);
+            let power_state = cf_dict_string(&dict, "Power Source State");
+            let time_to_empty = cf_dict_i32(&dict, "Time to Empty");
+
+            if let Some(c) = cur {
+                snap.has_battery = true;
+                snap.battery_percent = Some((c as f32 / max as f32) * 100.0);
+            }
+            snap.is_charging = charging;
+            snap.on_ac_power = power_state.as_deref() == Some("AC Power");
+            if let Some(mins) = time_to_empty.filter(|&m| m >= 0) {
+                snap.time_remaining_min = Some(mins as u32);
+            }
+            break;
+        }
+
+        CFRelease(info_ref);
+        Ok(snap)
+    }
+}
+
+unsafe fn cf_dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
+    let cf_key = CFString::new(key);
+    let ptr = dict.find(cf_key.as_CFTypeRef())?;
+    let num = CFNumber::wrap_under_get_rule((*ptr).cast());
+    num.to_i32()
+}
+
+unsafe fn cf_dict_bool(dict: &CFDictionary, key: &str) -> Option<bool> {
+    let cf_key = CFString::new(key);
+    let ptr = dict.find(cf_key.as_CFTypeRef())?;
+    let b = CFBoolean::wrap_under_get_rule((*ptr).cast());
+    Some(b.into())
+}
+
+unsafe fn cf_dict_string(dict: &CFDictionary, key: &str) -> Option<String> {
+    let cf_key = CFString::new(key);
+    let ptr = dict.find(cf_key.as_CFTypeRef())?;
+    let s = CFString::wrap_under_get_rule((*ptr).cast());
+    Some(s.to_string())
+}
+
+impl PowerProvider for MacosPowerProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<PowerSnapshot>> {
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(read_macos_power_sync).await {
+                Ok(Ok(data)) => ProviderState::Ready { data },
+                Ok(Err(err)) => ProviderState::Unavailable {
+                    reason: err,
+                    fix_hint: "IOKit power source information unavailable on this device".into(),
+                    permission: None,
+                },
+                Err(err) => ProviderState::Unavailable {
+                    reason: format!("power task failed: {err}"),
+                    fix_hint: "Retry".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<PowerSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::spawn(async move {
+                let mut last: Option<ProviderState<PowerSnapshot>> = None;
+                loop {
+                    let next = MacosPowerProvider.snapshot().await;
+                    if last.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last = Some(next);
+                    }
+                    tokio::time::sleep(POWER_POLL_INTERVAL).await;
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct MacosNotificationProvider;
+
+impl NotificationProvider for MacosNotificationProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<NotificationSnapshot>> {
+        Box::pin(async move {
+            ProviderState::Unsupported {
+                reason: "Notifications provider is Windows-only; hidden on macOS".into(),
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Unsupported })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Unsupported })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<NotificationSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _ = tx.send(self.snapshot().await).await;
+            Ok(())
+        })
+    }
+}
+
+struct MacosSystemProvider;
+
+fn query_macos_system_sync(app: &AppHandle) -> Result<SystemSnapshot, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let res = (|| -> Result<SystemSnapshot, String> {
+            let mtm = MainThreadMarker::new()
+                .ok_or_else(|| "expected main thread".to_string())?;
+            let screens = NSScreen::screens(mtm);
+            let display_count = screens.count() as u32;
+            let active_display_id = NSScreen::mainScreen(mtm)
+                .map(|_| "macos-active".to_string())
+                .unwrap_or_else(|| "macos-primary".to_string());
+
+            let ws = NSWorkspace::sharedWorkspace();
+            let frontmost = ws
+                .frontmostApplication()
+                .and_then(|a| a.localizedName())
+                .map(|s| s.to_string());
+
+            let ns_app = NSApplication::sharedApplication(mtm);
+            let pres = ns_app.currentSystemPresentationOptions();
+            let is_fullscreen_app = pres.contains(
+                objc2_app_kit::NSApplicationPresentationOptions::FullScreen,
+            ) || pres.contains(
+                objc2_app_kit::NSApplicationPresentationOptions::HideMenuBar,
+            );
+
+            Ok(SystemSnapshot {
+                active_display_id,
+                display_count,
+                is_fullscreen_app,
+                frontmost_app: frontmost,
+                is_awake: true,
+            })
+        })();
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("run_on_main_thread failed: {e}"))?;
+
+    rx.recv()
+        .map_err(|e| format!("system query reply dropped: {e}"))?
+}
+
+impl SystemProvider for MacosSystemProvider {
+    fn snapshot(&self, app: &AppHandle) -> ProviderFuture<'_, ProviderState<SystemSnapshot>> {
+        let handle = app.clone();
+        Box::pin(async move {
+            match tokio::time::timeout(
+                OS_CALL_TIMEOUT,
+                tokio::task::spawn_blocking(move || query_macos_system_sync(&handle)),
+            )
+            .await
+            {
+                Ok(Ok(Ok(data))) => ProviderState::Ready { data },
+                Ok(Ok(Err(err))) => ProviderState::Unavailable {
+                    reason: err,
+                    fix_hint: "Unable to query macOS workspace state".into(),
+                    permission: None,
+                },
+                _ => ProviderState::Unavailable {
+                    reason: "Timed out querying system state".into(),
+                    fix_hint: "Retry".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        app: AppHandle,
+        tx: mpsc::Sender<ProviderState<SystemSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // Register NSWorkspace space/app notifications to log/trigger wakes cleanly,
+            // plus a >= 1500 ms state diff loop so updates are reliable and < 1% CPU.
+            let wakeup = Arc::new(tokio::sync::Notify::new());
+            let wakeup_clone = wakeup.clone();
+            let _ = app.run_on_main_thread(move || {
+                let ws_center = NSWorkspace::sharedWorkspace().notificationCenter();
+                let w1 = wakeup_clone.clone();
+                let b1 = RcBlock::new(move |_n: NonNull<NSNotification>| w1.notify_one());
+                let obs1 = unsafe {
+                    ws_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSWorkspaceDidActivateApplicationNotification),
+                        None,
+                        None,
+                        &b1,
+                    )
+                };
+                let w2 = wakeup_clone;
+                let b2 = RcBlock::new(move |_n: NonNull<NSNotification>| w2.notify_one());
+                let obs2 = unsafe {
+                    ws_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSWorkspaceActiveSpaceDidChangeNotification),
+                        None,
+                        None,
+                        &b2,
+                    )
+                };
+                std::mem::forget(obs1);
+                std::mem::forget(obs2);
+            });
+
+            tokio::spawn(async move {
+                let mut last: Option<ProviderState<SystemSnapshot>> = None;
+                loop {
+                    let next = MacosSystemProvider.snapshot(&app).await;
+                    if last.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last = Some(next);
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(SYSTEM_POLL_INTERVAL) => {}
+                        _ = wakeup.notified() => {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                    }
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct MacosHudProvider;
+
+impl HudProvider for MacosHudProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<HudSnapshot>> {
+        Box::pin(async move {
+            let trusted = unsafe { AXIsProcessTrusted() };
+            if !trusted {
+                return ProviderState::Unavailable {
+                    reason: "Accessibility permission required for Volume/Brightness HUD replacement (stretch goal)".into(),
+                    fix_hint: "Grant Accessibility access in System Settings -> Privacy & Security -> Accessibility".into(),
+                    permission: Some(PermissionKind::Accessibility),
+                };
+            }
+            ProviderState::Ready {
+                data: HudSnapshot {
+                    available: true,
+                    stub_only: true,
+                    kind: HudKind::Volume,
+                    level: 0.5,
+                    muted: false,
+                },
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            if unsafe { AXIsProcessTrusted() } {
+                PermissionState::Granted
+            } else {
+                PermissionState::NotDetermined
+            }
+        })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            let trusted = unsafe {
+                let key = CFString::new("AXTrustedCheckOptionPrompt");
+                let val = CFBoolean::true_value();
+                let dict = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), val.as_CFType())]);
+                AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef().cast())
+            };
+            if trusted {
+                PermissionState::Granted
+            } else {
+                PermissionState::Denied
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<HudSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _ = tx.send(self.snapshot().await).await;
+            Ok(())
+        })
     }
 }

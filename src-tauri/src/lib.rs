@@ -1,6 +1,11 @@
+pub mod artwork;
 pub mod hit_test;
+pub mod ics;
+pub mod permissions;
 pub mod platform;
 pub mod positioning;
+pub mod provider_types;
+pub mod providers;
 pub mod settings;
 pub mod tray;
 pub mod types;
@@ -12,7 +17,14 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::hit_test::HitTestController;
 use crate::platform::{create_backend, PlatformBackend};
 use crate::positioning::{compute_island_layout, WINDOW_HEIGHT, WINDOW_WIDTH};
-use crate::types::{DisplayMode, GlassCapabilities, GlassRegionConfig, IslandLayout, LogicalRect};
+use crate::provider_types::{
+    MediaControlCommand, MockDriverAction, PermissionDescriptor, PermissionKind, PermissionState,
+    ProviderEnvelope, ProviderMode, ProviderName,
+};
+use crate::providers::ProviderManager;
+use crate::types::{
+    DisplayMode, GlassCapabilities, GlassRegionConfig, IslandLayout, LogicalRect,
+};
 
 const ISLAND_WINDOW_LABEL: &str = "island";
 
@@ -20,6 +32,17 @@ struct AppState {
     backend: Arc<dyn PlatformBackend>,
     hit_test: Arc<HitTestController>,
     layout: Mutex<Option<IslandLayout>>,
+    providers: Mutex<Option<Arc<ProviderManager>>>,
+}
+
+impl AppState {
+    fn provider_manager(&self) -> Result<Arc<ProviderManager>, String> {
+        self.providers
+            .lock()
+            .map_err(|_| "providers lock poisoned".to_string())?
+            .clone()
+            .ok_or_else(|| "ProviderManager not initialized yet".to_string())
+    }
 }
 
 #[tauri::command]
@@ -75,6 +98,108 @@ fn set_glass_region(
     state.backend.set_glass_region(&window, config)
 }
 
+#[tauri::command]
+async fn get_provider_snapshot(
+    state: State<'_, AppState>,
+    provider: ProviderName,
+) -> Result<ProviderEnvelope, String> {
+    let mgr = state.provider_manager()?;
+    Ok(mgr.snapshot_envelope(provider).await)
+}
+
+#[tauri::command]
+async fn set_provider_enabled(
+    state: State<'_, AppState>,
+    provider: ProviderName,
+    enabled: bool,
+) -> Result<ProviderEnvelope, String> {
+    let mgr = state.provider_manager()?;
+    mgr.set_provider_enabled(provider, enabled).await
+}
+
+#[tauri::command]
+async fn media_control(
+    state: State<'_, AppState>,
+    command: MediaControlCommand,
+) -> Result<(), String> {
+    let mgr = state.provider_manager()?;
+    mgr.media_control(command).await
+}
+
+#[tauri::command]
+async fn get_permissions(state: State<'_, AppState>) -> Result<Vec<PermissionDescriptor>, String> {
+    let mgr = state.provider_manager()?;
+    Ok(mgr.describe_permissions().await)
+}
+
+#[tauri::command]
+async fn request_permission(
+    state: State<'_, AppState>,
+    kind: PermissionKind,
+) -> Result<PermissionState, String> {
+    let mgr = state.provider_manager()?;
+    Ok(mgr.request_permission(kind).await)
+}
+
+#[tauri::command]
+fn open_permission_settings(
+    state: State<'_, AppState>,
+    kind: PermissionKind,
+) -> Result<(), String> {
+    let mgr = state.provider_manager()?;
+    mgr.open_permission_settings(kind)
+}
+
+#[tauri::command]
+fn get_calendar_ics_urls(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let mgr = state.provider_manager()?;
+    Ok(mgr.ics_urls())
+}
+
+#[tauri::command]
+async fn add_calendar_ics_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Vec<String>, String> {
+    let mgr = state.provider_manager()?;
+    mgr.add_ics_url(url).await
+}
+
+#[tauri::command]
+async fn remove_calendar_ics_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Vec<String>, String> {
+    let mgr = state.provider_manager()?;
+    mgr.remove_ics_url(url).await
+}
+
+#[tauri::command]
+fn get_onboarding_completed(app: AppHandle) -> bool {
+    settings::load_onboarding_completed(&app)
+}
+
+#[tauri::command]
+fn set_onboarding_completed(app: AppHandle, completed: bool) -> Result<(), String> {
+    settings::save_onboarding_completed(&app, completed)
+}
+
+#[tauri::command]
+async fn set_provider_mode(state: State<'_, AppState>, mode: ProviderMode) -> Result<(), String> {
+    let mgr = state.provider_manager()?;
+    mgr.set_mode(mode).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn mock_dispatch_action(
+    state: State<'_, AppState>,
+    action: MockDriverAction,
+) -> Result<(), String> {
+    let mgr = state.provider_manager()?;
+    mgr.dispatch_mock_action(action).await
+}
+
 fn reposition_island(
     app: &AppHandle,
     backend: &Arc<dyn PlatformBackend>,
@@ -112,6 +237,7 @@ pub fn run() {
             backend: backend.clone(),
             hit_test: hit_test.clone(),
             layout: Mutex::new(None),
+            providers: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             set_hit_rect,
@@ -120,6 +246,19 @@ pub fn run() {
             set_display_mode,
             glass_capabilities,
             set_glass_region,
+            get_provider_snapshot,
+            set_provider_enabled,
+            media_control,
+            get_permissions,
+            request_permission,
+            open_permission_settings,
+            get_calendar_ics_urls,
+            add_calendar_ics_url,
+            remove_calendar_ics_url,
+            get_onboarding_completed,
+            set_onboarding_completed,
+            set_provider_mode,
+            mock_dispatch_action,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -137,6 +276,12 @@ pub fn run() {
             let state = app.state::<AppState>();
             reposition_island(&handle, &state.backend, &state.hit_test, &state.layout)
                 .map_err(std::io::Error::other)?;
+
+            let provider_mgr = ProviderManager::new(handle.clone(), backend.clone());
+            if let Ok(mut slot) = state.providers.lock() {
+                *slot = Some(provider_mgr.clone());
+            }
+            provider_mgr.start();
 
             hit_test.start(window).map_err(std::io::Error::other)?;
             tray::setup_tray(&handle, hit_test.clone()).map_err(std::io::Error::other)?;

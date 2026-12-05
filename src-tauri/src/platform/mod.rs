@@ -1,44 +1,111 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use tauri::{AppHandle, WebviewWindow};
+use tokio::sync::mpsc;
 
+use crate::provider_types::{
+    CalendarInfo, CalendarSnapshot, HudSnapshot, MediaControlCommand, MediaSnapshot,
+    NotificationSnapshot, PermissionKind, PermissionState, PowerSnapshot, ProviderState,
+    SystemSnapshot,
+};
 use crate::types::{DisplayInfo, GlassCapabilities, GlassRegionConfig, LogicalPoint, LogicalRect};
 
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod mock;
 #[cfg(target_os = "windows")]
 mod windows;
 
 pub type RepositionCallback = Arc<dyn Fn() + Send + Sync>;
 pub type CursorWakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub type AccessibilityCallback = Arc<dyn Fn() + Send + Sync>;
+pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Streams Now Playing metadata and executes transport controls.
+pub trait MediaProvider: Send + Sync {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<MediaSnapshot>>;
+    fn control(&self, cmd: MediaControlCommand) -> ProviderFuture<'_, Result<(), String>>;
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<MediaSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>>;
+}
+
+/// Lists calendars and events in `[start_ms, end_ms]` normalized to `CalendarEvent`.
+pub trait CalendarProvider: Send + Sync {
+    fn list_calendars(&self) -> ProviderFuture<'_, ProviderState<Vec<CalendarInfo>>>;
+    fn list_events(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        ics_urls: &[String],
+    ) -> ProviderFuture<'_, ProviderState<CalendarSnapshot>>;
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState>;
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState>;
+}
+
+/// Reports battery level, charging state, and AC plug-in transitions.
+pub trait PowerProvider: Send + Sync {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<PowerSnapshot>>;
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<PowerSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>>;
+}
+
+/// Windows-only UserNotificationListener provider (returns `Unsupported` on macOS).
+pub trait NotificationProvider: Send + Sync {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<NotificationSnapshot>>;
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState>;
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState>;
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<NotificationSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>>;
+}
+
+/// Tracks active display, display count, fullscreen-app status, and sleep/wake state.
+pub trait SystemProvider: Send + Sync {
+    fn snapshot(&self, app: &AppHandle) -> ProviderFuture<'_, ProviderState<SystemSnapshot>>;
+    fn subscribe(
+        &self,
+        app: AppHandle,
+        tx: mpsc::Sender<ProviderState<SystemSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>>;
+}
+
+/// macOS-only Accessibility-gated Volume/Brightness HUD replacement stub (stretch goal).
+pub trait HudProvider: Send + Sync {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<HudSnapshot>>;
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState>;
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState>;
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<HudSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>>;
+}
+
+#[derive(Clone)]
+pub struct PlatformProviders {
+    pub media: Arc<dyn MediaProvider>,
+    pub calendar: Arc<dyn CalendarProvider>,
+    pub power: Arc<dyn PowerProvider>,
+    pub notifications: Arc<dyn NotificationProvider>,
+    pub system: Arc<dyn SystemProvider>,
+    pub hud: Arc<dyn HudProvider>,
+}
 
 /// OS abstraction boundary. ALL macOS (`objc2`) and Windows (`windows`) APIs
-/// live behind this trait in `src-tauri/src/platform/{macos,windows}.rs`.
+/// live behind traits in `src-tauri/src/platform/{macos,windows,mock}.rs`.
 pub trait PlatformBackend: Send + Sync {
-    /// Applies application-level visibility/activation policy (e.g., macOS Accessory policy).
     fn init_app_policy(&self) -> Result<(), String>;
-
-    /// Configures the fixed-size island native window: non-activating, transparent,
-    /// always-on-top, no shadow, hidden from Dock / Cmd-Tab / taskbar / Alt-Tab,
-    /// and visible across Spaces/fullscreen on macOS.
     fn configure_island_window(&self, window: &WebviewWindow) -> Result<(), String>;
-
-    /// Re-applies OS extended window styles after `set_ignore_cursor_events` toggles
-    /// (required on Windows where toggling cursor transparency rewrites `GWL_EXSTYLE`).
     fn reapply_styles_after_cursor_toggle(&self, window: &WebviewWindow) -> Result<(), String>;
-
-    /// Enumerates connected displays in top-left global logical coordinates.
     fn displays(&self, app: &AppHandle) -> Result<Vec<DisplayInfo>, String>;
-
-    /// Positions the fixed-size island window at `bounds` (top-left global logical coordinates).
     fn set_window_frame(&self, window: &WebviewWindow, bounds: LogicalRect) -> Result<(), String>;
-
-    /// Reads the current global cursor position in top-left logical coordinates.
     fn cursor_position(&self) -> Option<LogicalPoint>;
-
-    /// Starts OS listeners for display changes, resolution/DPI changes, sleep/wake,
-    /// accessibility display option changes, and (where supported) event-driven cursor wakeups.
     fn start_event_watchers(
         &self,
         app: AppHandle,
@@ -46,20 +113,15 @@ pub trait PlatformBackend: Send + Sync {
         on_cursor_wake: CursorWakeCallback,
         on_accessibility_change: AccessibilityCallback,
     ) -> Result<(), String>;
-
-    /// Returns true if the platform requires coarse background polling to detect
-    /// cursor entry into the window bounds while click-through is enabled.
     fn needs_coarse_cursor_wake(&self) -> bool;
-
-    /// Reports OS liquid glass tier (`A` | `B` | `C`), native support, and accessibility flags.
     fn glass_capabilities(&self, app: &AppHandle) -> Result<GlassCapabilities, String>;
-
-    /// Updates or hides the native glass backdrop region behind the webview.
     fn set_glass_region(
         &self,
         window: &WebviewWindow,
         config: GlassRegionConfig,
     ) -> Result<(), String>;
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String>;
+    fn create_providers(&self, app: &AppHandle) -> PlatformProviders;
 }
 
 /// Constructs the active OS platform backend.
@@ -142,5 +204,13 @@ impl PlatformBackend for UnsupportedBackend {
         _config: GlassRegionConfig,
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    fn open_permission_settings(&self, _kind: PermissionKind) -> Result<(), String> {
+        Err("OS settings deep-links unsupported on this platform".into())
+    }
+
+    fn create_providers(&self, _app: &AppHandle) -> PlatformProviders {
+        mock::create_mock_providers().0
     }
 }

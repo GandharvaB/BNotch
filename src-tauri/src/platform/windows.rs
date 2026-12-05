@@ -1,33 +1,58 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, WebviewWindow};
+use tokio::sync::mpsc;
 use windows::core::{s, w, PCWSTR};
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession,
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
+use windows::Storage::Streams::{Buffer, InputStreamOptions};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC,
-    HMONITOR, HRGN, MONITORINFOEXW, MONITORINFOF_PRIMARY, MONITOR_DEFAULTTOPRIMARY,
+    CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint,
+    MonitorFromWindow, HDC, HMONITOR, HRGN, MONITORINFO, MONITORINFOEXW, MONITORINFOF_PRIMARY,
+    MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, RegisterClassW, SetWindowLongPtrW, SetWindowPos, SetWindowRgn,
-    SystemParametersInfoW, TranslateMessage, GWLP_USERDATA, GWL_EXSTYLE, HWND_MESSAGE,
-    HWND_TOPMOST, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, RegisterClassW,
+    SetWindowLongPtrW, SetWindowPos, SetWindowRgn, SystemParametersInfoW, TranslateMessage,
+    GWL_EXSTYLE, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST, MSG, PBT_APMPOWERSTATUSCHANGE,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST,
     WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_EX_APPWINDOW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
+use crate::artwork::ArtworkPaletteCache;
+use crate::ics;
 use crate::platform::{
-    AccessibilityCallback, CursorWakeCallback, PlatformBackend, RepositionCallback,
+    AccessibilityCallback, CalendarProvider, CursorWakeCallback, HudProvider, MediaProvider,
+    NotificationProvider, PlatformBackend, PlatformProviders, PowerProvider, ProviderFuture,
+    RepositionCallback, SystemProvider,
+};
+use crate::provider_types::{
+    CalendarInfo, CalendarSnapshot, HudSnapshot, MediaControlCommand, MediaSnapshot,
+    NotificationItem, NotificationSnapshot, PermissionKind, PermissionState, PowerSnapshot,
+    ProviderState, SystemSnapshot,
 };
 use crate::types::{
     DisplayInfo, GlassCapabilities, GlassRegionConfig, GlassTier, LogicalPoint, LogicalRect,
@@ -35,6 +60,9 @@ use crate::types::{
 
 const DEFAULT_DPI: f64 = 96.0;
 const WIN11_BUILD_THRESHOLD: u32 = 22000;
+const OS_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+const POWER_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const SYSTEM_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
 struct EventCallbacks {
     on_reposition: RepositionCallback,
@@ -92,7 +120,11 @@ fn query_windows_version() -> (u32, u32, u32) {
             ..Default::default()
         };
         if rtl_get_version(&mut info) == 0 {
-            return (info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber);
+            return (
+                info.dwMajorVersion,
+                info.dwMinorVersion,
+                info.dwBuildNumber,
+            );
         }
     }
     (10, 0, 0)
@@ -247,7 +279,10 @@ unsafe extern "system" fn message_wnd_proc(
         }
     } else if msg == WM_POWERBROADCAST {
         let event = wparam.0 as u32;
-        if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+        if event == PBT_APMRESUMEAUTOMATIC
+            || event == PBT_APMRESUMESUSPEND
+            || event == PBT_APMPOWERSTATUSCHANGE
+        {
             if let Some(cbs) = callbacks_from_userdata(hwnd) {
                 (cbs.on_reposition)();
             }
@@ -426,14 +461,14 @@ impl PlatformBackend for WindowsBackend {
 
         if !self.acrylic_active.swap(true, Ordering::SeqCst) {
             let tint = if config.is_dark {
-                Some(tauri::window::Color(16, 18, 24, 150))
+                tauri::window::Color(16, 18, 24, 150)
             } else {
-                Some(tauri::window::Color(242, 246, 252, 160))
+                tauri::window::Color(242, 246, 252, 160)
             };
             let _ = window.set_effects(Some(
                 EffectsBuilder::new()
                     .effect(Effect::Acrylic)
-                    .color(tint.unwrap())
+                    .color(tint)
                     .build(),
             ));
         }
@@ -458,5 +493,811 @@ impl PlatformBackend for WindowsBackend {
 
         apply_island_ex_styles(hwnd, false);
         Ok(())
+    }
+
+    fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String> {
+        let uri = match kind {
+            PermissionKind::Notifications => w!("ms-settings:privacy-notifications"),
+            PermissionKind::Calendar => w!("ms-settings:privacy-calendar"),
+            PermissionKind::Accessibility => w!("ms-settings:easeofaccess-display"),
+        };
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                uri,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        Ok(())
+    }
+
+    fn create_providers(&self, _app: &AppHandle) -> PlatformProviders {
+        let artwork_cache = Arc::new(ArtworkPaletteCache::default());
+        PlatformProviders {
+            media: Arc::new(WindowsMediaProvider { artwork_cache }),
+            calendar: Arc::new(WindowsCalendarProvider),
+            power: Arc::new(WindowsPowerProvider),
+            notifications: Arc::new(WindowsNotificationProvider),
+            system: Arc::new(WindowsSystemProvider),
+            hud: Arc::new(WindowsHudProvider),
+        }
+    }
+}
+
+struct WindowsMediaProvider {
+    artwork_cache: Arc<ArtworkPaletteCache>,
+}
+
+fn empty_media_snapshot() -> MediaSnapshot {
+    MediaSnapshot {
+        track_id: String::new(),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        artwork_data_url: None,
+        dominant_color: None,
+        accent_color: None,
+        duration_sec: 0.0,
+        position_sec: 0.0,
+        is_playing: false,
+        source_app: String::new(),
+        can_play_pause: false,
+        can_next: false,
+        can_previous: false,
+        can_seek: false,
+    }
+}
+
+fn read_gsmtc_snapshot_sync(cache: &ArtworkPaletteCache) -> Result<MediaSnapshot, String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .map_err(|e| format!("GSMTC RequestAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("GSMTC await failed: {e}"))?;
+
+    let Ok(session) = manager.GetCurrentSession() else {
+        return Ok(empty_media_snapshot());
+    };
+
+    let props = session
+        .TryGetMediaPropertiesAsync()
+        .map_err(|e| format!("TryGetMediaPropertiesAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("MediaProperties await failed: {e}"))?;
+
+    let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
+    let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let source_app = session
+        .SourceAppUserModelId()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "Windows Media".into());
+
+    let playback = session.GetPlaybackInfo().ok();
+    let is_playing = playback
+        .as_ref()
+        .and_then(|p| p.PlaybackStatus().ok())
+        .is_some_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+
+    let timeline = session.GetTimelineProperties().ok();
+    let duration_sec = timeline
+        .as_ref()
+        .and_then(|t| t.EndTime().ok())
+        .map(|ts| ts.Duration as f64 / 10_000_000.0)
+        .unwrap_or(0.0);
+    let position_sec = timeline
+        .as_ref()
+        .and_then(|t| t.Position().ok())
+        .map(|ts| ts.Duration as f64 / 10_000_000.0)
+        .unwrap_or(0.0);
+
+    let track_id = format!("{source_app}:{artist}:{title}:{album}");
+    let (artwork_data_url, dominant_color, accent_color) =
+        extract_gsmtc_artwork(&props, &track_id, cache);
+
+    Ok(MediaSnapshot {
+        track_id,
+        title,
+        artist,
+        album,
+        artwork_data_url,
+        dominant_color,
+        accent_color,
+        duration_sec: duration_sec.max(0.0),
+        position_sec: position_sec.max(0.0),
+        is_playing,
+        source_app,
+        can_play_pause: true,
+        can_next: true,
+        can_previous: true,
+        can_seek: duration_sec > 0.0,
+    })
+}
+
+fn extract_gsmtc_artwork(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+    track_id: &str,
+    cache: &ArtworkPaletteCache,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Ok(thumb_ref) = props.Thumbnail() else {
+        return (None, None, None);
+    };
+    let Ok(stream_op) = thumb_ref.OpenReadAsync() else {
+        return (None, None, None);
+    };
+    let Ok(stream) = stream_op.get() else {
+        return (None, None, None);
+    };
+    let size = stream.Size().unwrap_or(0).min(2 * 1024 * 1024) as u32;
+    if size == 0 {
+        return (None, None, None);
+    }
+    let Ok(buf) = Buffer::Create(size) else {
+        return (None, None, None);
+    };
+    let Ok(read_op) = stream.ReadAsync(&buf, size, InputStreamOptions::None) else {
+        return (None, None, None);
+    };
+    let Ok(filled) = read_op.get() else {
+        return (None, None, None);
+    };
+    let Ok(reader) = windows::Storage::Streams::DataReader::FromBuffer(&filled) else {
+        return (None, None, None);
+    };
+    let len = filled.Length().unwrap_or(0) as usize;
+    let mut bytes = vec![0u8; len];
+    if reader.ReadBytes(&mut bytes).is_err() {
+        return (None, None, None);
+    }
+
+    let mime = stream
+        .ContentType()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "image/png".into());
+    let b64 = BASE64_STANDARD.encode(&bytes);
+    let palette = cache.get_or_extract(track_id, &bytes).ok();
+
+    (
+        Some(format!("data:{mime};base64,{b64}")),
+        palette.as_ref().map(|p| p.dominant.clone()),
+        palette.as_ref().map(|p| p.accent.clone()),
+    )
+}
+
+fn control_gsmtc_sync(cmd: MediaControlCommand) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .map_err(|e| format!("GSMTC failed: {e}"))?
+        .get()
+        .map_err(|e| format!("GSMTC await failed: {e}"))?;
+    let session = manager
+        .GetCurrentSession()
+        .map_err(|_| "No active Windows media session".to_string())?;
+
+    let ok = match cmd {
+        MediaControlCommand::Play => session
+            .TryPlayAsync()
+            .map_err(|e| format!("{e}"))?
+            .get()
+            .unwrap_or(false),
+        MediaControlCommand::Pause => session
+            .TryPauseAsync()
+            .map_err(|e| format!("{e}"))?
+            .get()
+            .unwrap_or(false),
+        MediaControlCommand::Next => session
+            .TrySkipNextAsync()
+            .map_err(|e| format!("{e}"))?
+            .get()
+            .unwrap_or(false),
+        MediaControlCommand::Previous => session
+            .TrySkipPreviousAsync()
+            .map_err(|e| format!("{e}"))?
+            .get()
+            .unwrap_or(false),
+        MediaControlCommand::Seek { position_sec } => {
+            let ticks = (position_sec.max(0.0) * 10_000_000.0) as i64;
+            session
+                .TryChangePlaybackPositionAsync(ticks)
+                .map_err(|e| format!("{e}"))?
+                .get()
+                .unwrap_or(false)
+        }
+    };
+
+    if ok {
+        Ok(())
+    } else {
+        Err("Windows media session rejected transport command".into())
+    }
+}
+
+fn wire_session_events(
+    session: &GlobalSystemMediaTransportControlsSession,
+    wake_tx: &mpsc::Sender<()>,
+) {
+    let tx1 = wake_tx.clone();
+    let _ = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = tx1.try_send(());
+        Ok(())
+    }));
+    let tx2 = wake_tx.clone();
+    let _ = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = tx2.try_send(());
+        Ok(())
+    }));
+    let tx3 = wake_tx.clone();
+    let _ = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = tx3.try_send(());
+        Ok(())
+    }));
+}
+
+impl MediaProvider for WindowsMediaProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<MediaSnapshot>> {
+        let cache = self.artwork_cache.clone();
+        Box::pin(async move {
+            match tokio::time::timeout(
+                OS_CALL_TIMEOUT,
+                tokio::task::spawn_blocking(move || read_gsmtc_snapshot_sync(&cache)),
+            )
+            .await
+            {
+                Ok(Ok(Ok(data))) => ProviderState::Ready { data },
+                Ok(Ok(Err(reason))) => ProviderState::Unavailable {
+                    reason,
+                    fix_hint: "Ensure Windows media session services are running".into(),
+                    permission: None,
+                },
+                _ => ProviderState::Unavailable {
+                    reason: "Windows GSMTC query timed out".into(),
+                    fix_hint: "Retry".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn control(&self, cmd: MediaControlCommand) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::time::timeout(
+                OS_CALL_TIMEOUT,
+                tokio::task::spawn_blocking(move || control_gsmtc_sync(cmd)),
+            )
+            .await
+            .map_err(|_| "Windows media control timed out".to_string())?
+            .map_err(|e| format!("control task failed: {e}"))?
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<MediaSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        let cache = self.artwork_cache.clone();
+        Box::pin(async move {
+            let (wake_tx, mut wake_rx) = mpsc::channel::<()>(16);
+
+            let wake_init = wake_tx.clone();
+            std::thread::Builder::new()
+                .name("bnotch-win-gsmtc".into())
+                .spawn(move || unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    if let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    {
+                        if let Ok(manager) = op.get() {
+                            let wake_sess = wake_init.clone();
+                            let _ = manager.CurrentSessionChanged(&TypedEventHandler::new(
+                                move |mgr: &Option<GlobalSystemMediaTransportControlsSessionManager>,
+                                      _| {
+                                    if let Some(m) = mgr {
+                                        if let Ok(s) = m.GetCurrentSession() {
+                                            wire_session_events(&s, &wake_sess);
+                                        }
+                                    }
+                                    let _ = wake_sess.try_send(());
+                                    Ok(())
+                                },
+                            ));
+
+                            if let Ok(session) = manager.GetCurrentSession() {
+                                wire_session_events(&session, &wake_init);
+                            }
+                            let _ = wake_init.try_send(());
+                            // Keep manager & event tokens alive on this WinRT thread
+                            loop {
+                                std::thread::sleep(Duration::from_secs(3600));
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| format!("failed to spawn GSMTC thread: {e}"))?;
+
+            tokio::spawn(async move {
+                loop {
+                    let c = cache.clone();
+                    let next = match tokio::time::timeout(
+                        OS_CALL_TIMEOUT,
+                        tokio::task::spawn_blocking(move || read_gsmtc_snapshot_sync(&c)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(Ok(data))) => ProviderState::Ready { data },
+                        Ok(Ok(Err(reason))) => ProviderState::Unavailable {
+                            reason,
+                            fix_hint: "Ensure a Windows media session is active".into(),
+                            permission: None,
+                        },
+                        _ => ProviderState::Unavailable {
+                            reason: "Windows GSMTC read timed out".into(),
+                            fix_hint: "Retry".into(),
+                            permission: None,
+                        },
+                    };
+
+                    if tx.send(next).await.is_err() {
+                        return;
+                    }
+                    if wake_rx.recv().await.is_none() {
+                        return;
+                    }
+                }
+            });
+
+            Ok(())
+        })
+    }
+}
+
+struct WindowsCalendarProvider;
+
+impl CalendarProvider for WindowsCalendarProvider {
+    fn list_calendars(&self) -> ProviderFuture<'_, ProviderState<Vec<CalendarInfo>>> {
+        Box::pin(async move {
+            ProviderState::Ready {
+                data: Vec::new(),
+            }
+        })
+    }
+
+    fn list_events(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+        ics_urls: &[String],
+    ) -> ProviderFuture<'_, ProviderState<CalendarSnapshot>> {
+        let urls = ics_urls.to_vec();
+        Box::pin(async move {
+            if urls.is_empty() {
+                return ProviderState::Unavailable {
+                    reason: "No ICS calendar URLs configured on Windows".into(),
+                    fix_hint: "Add a calendar .ics subscription URL in Calendar settings".into(),
+                    permission: None,
+                };
+            }
+
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let mut calendars = Vec::new();
+            let mut events = Vec::new();
+
+            for (idx, url) in urls.iter().enumerate() {
+                match ics::fetch_ics_url(url).await {
+                    Ok(body) => {
+                        let cal_id = format!("ics-{idx}");
+                        let (info, mut parsed) =
+                            ics::parse_ics_events(&cal_id, "ICS Calendar", &body, start_ms, end_ms, now_ms);
+                        calendars.push(info);
+                        events.append(&mut parsed);
+                    }
+                    Err(err) if urls.len() == 1 => {
+                        return ProviderState::Unavailable {
+                            reason: err,
+                            fix_hint: "Verify your ICS subscription URL is reachable".into(),
+                            permission: None,
+                        };
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            events.sort_by_key(|e| e.start_ms);
+            ProviderState::Ready {
+                data: CalendarSnapshot { calendars, events },
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Granted })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Granted })
+    }
+}
+
+struct WindowsPowerProvider;
+
+fn read_windows_power_sync() -> Result<PowerSnapshot, String> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    unsafe {
+        GetSystemPowerStatus(&mut status)
+            .map_err(|e| format!("GetSystemPowerStatus failed: {e}"))?;
+    }
+
+    let has_battery = (status.BatteryFlag & 128) == 0;
+    let battery_percent = if has_battery && status.BatteryLifePercent <= 100 {
+        Some(f32::from(status.BatteryLifePercent))
+    } else {
+        None
+    };
+    let is_charging = (status.BatteryFlag & 8) != 0;
+    let on_ac_power = status.ACLineStatus == 1;
+    let time_remaining_min = if status.BatteryLifeTime != u32::MAX {
+        Some(status.BatteryLifeTime / 60)
+    } else {
+        None
+    };
+
+    Ok(PowerSnapshot {
+        has_battery,
+        battery_percent,
+        is_charging,
+        on_ac_power,
+        time_remaining_min,
+    })
+}
+
+impl PowerProvider for WindowsPowerProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<PowerSnapshot>> {
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(read_windows_power_sync).await {
+                Ok(Ok(data)) => ProviderState::Ready { data },
+                Ok(Err(reason)) => ProviderState::Unavailable {
+                    reason,
+                    fix_hint: "Unable to query Windows power status".into(),
+                    permission: None,
+                },
+                Err(err) => ProviderState::Unavailable {
+                    reason: format!("power task failed: {err}"),
+                    fix_hint: "Retry".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<PowerSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::spawn(async move {
+                let mut last: Option<ProviderState<PowerSnapshot>> = None;
+                loop {
+                    let next = WindowsPowerProvider.snapshot().await;
+                    if last.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last = Some(next);
+                    }
+                    tokio::time::sleep(POWER_POLL_INTERVAL).await;
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct WindowsNotificationProvider;
+
+#[cfg(feature = "notifications")]
+mod win_notif_impl {
+    use super::*;
+    use windows::UI::Notifications::Management::{
+        UserNotificationListener, UserNotificationListenerAccessStatus,
+    };
+    use windows::UI::Notifications::NotificationKinds;
+
+    pub fn query_permission_sync() -> PermissionState {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(listener) = UserNotificationListener::Current() else {
+            return PermissionState::Unsupported;
+        };
+        match listener.GetAccessStatus() {
+            Ok(UserNotificationListenerAccessStatus::Allowed) => PermissionState::Granted,
+            Ok(UserNotificationListenerAccessStatus::Denied) => PermissionState::Denied,
+            _ => PermissionState::NotDetermined,
+        }
+    }
+
+    pub fn request_permission_sync() -> PermissionState {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(listener) = UserNotificationListener::Current() else {
+            return PermissionState::Unsupported;
+        };
+        let Ok(op) = listener.RequestAccessAsync() else {
+            return PermissionState::Denied;
+        };
+        match op.get() {
+            Ok(UserNotificationListenerAccessStatus::Allowed) => PermissionState::Granted,
+            Ok(UserNotificationListenerAccessStatus::Denied) => PermissionState::Denied,
+            _ => PermissionState::NotDetermined,
+        }
+    }
+
+    pub fn read_notifications_sync() -> ProviderState<NotificationSnapshot> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(listener) = UserNotificationListener::Current() else {
+            return ProviderState::Unsupported {
+                reason: "UserNotificationListener requires Windows 10/11 AppContainer/identity".into(),
+            };
+        };
+
+        if listener.GetAccessStatus() != Ok(UserNotificationListenerAccessStatus::Allowed) {
+            return ProviderState::Unavailable {
+                reason: "Windows Notification listener access is not granted".into(),
+                fix_hint: "Grant Notification access in Windows Settings -> Privacy -> Notifications".into(),
+                permission: Some(PermissionKind::Notifications),
+            };
+        }
+
+        let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) else {
+            return ProviderState::Unavailable {
+                reason: "Failed to query Windows toast notifications".into(),
+                fix_hint: "Verify Windows Notification permissions".into(),
+                permission: Some(PermissionKind::Notifications),
+            };
+        };
+
+        let Ok(list) = op.get() else {
+            return ProviderState::Unavailable {
+                reason: "Timed out reading Windows notifications".into(),
+                fix_hint: "Retry".into(),
+                permission: Some(PermissionKind::Notifications),
+            };
+        };
+
+        let mut items = Vec::new();
+        let count = list.Size().unwrap_or(0).min(12);
+        for idx in 0..count {
+            if let Ok(notif) = list.GetAt(idx) {
+                let id = notif.Id().map(|v| v.to_string()).unwrap_or_else(|_| format!("win-{idx}"));
+                let app_name = notif
+                    .AppInfo()
+                    .and_then(|a| a.DisplayInfo())
+                    .and_then(|d| d.DisplayName())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|_| "Windows".into());
+                items.push(NotificationItem {
+                    id,
+                    app_name,
+                    title: "Notification".into(),
+                    body: String::new(),
+                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                });
+            }
+        }
+
+        ProviderState::Ready {
+            data: NotificationSnapshot { items },
+        }
+    }
+}
+
+impl NotificationProvider for WindowsNotificationProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<NotificationSnapshot>> {
+        Box::pin(async move {
+            #[cfg(feature = "notifications")]
+            {
+                match tokio::time::timeout(
+                    OS_CALL_TIMEOUT,
+                    tokio::task::spawn_blocking(win_notif_impl::read_notifications_sync),
+                )
+                .await
+                {
+                    Ok(Ok(state)) => state,
+                    _ => ProviderState::Unavailable {
+                        reason: "Timed out reading Windows notifications".into(),
+                        fix_hint: "Retry".into(),
+                        permission: Some(PermissionKind::Notifications),
+                    },
+                }
+            }
+            #[cfg(not(feature = "notifications"))]
+            {
+                ProviderState::Unsupported {
+                    reason: "Built without `notifications` feature flag".into(),
+                }
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            #[cfg(feature = "notifications")]
+            {
+                tokio::task::spawn_blocking(win_notif_impl::query_permission_sync)
+                    .await
+                    .unwrap_or(PermissionState::Denied)
+            }
+            #[cfg(not(feature = "notifications"))]
+            {
+                PermissionState::Unsupported
+            }
+        })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            #[cfg(feature = "notifications")]
+            {
+                tokio::task::spawn_blocking(win_notif_impl::request_permission_sync)
+                    .await
+                    .unwrap_or(PermissionState::Denied)
+            }
+            #[cfg(not(feature = "notifications"))]
+            {
+                PermissionState::Unsupported
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<NotificationSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::spawn(async move {
+                let mut last: Option<ProviderState<NotificationSnapshot>> = None;
+                loop {
+                    let next = WindowsNotificationProvider.snapshot().await;
+                    if last.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last = Some(next);
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct WindowsSystemProvider;
+
+fn read_windows_system_sync() -> SystemSnapshot {
+    let mut display_count: u32 = 0;
+    let ptr = (&mut display_count as *mut u32) as isize;
+    unsafe extern "system" fn count_proc(_: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
+        let count = &mut *(lparam.0 as *mut u32);
+        *count += 1;
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(count_proc), LPARAM(ptr));
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    let mut frontmost_app = None;
+    let mut is_fullscreen_app = false;
+
+    if !fg.0.is_null() {
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(fg, &mut buf) };
+        if len > 0 {
+            frontmost_app = Some(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+
+        let mut win_rc = RECT::default();
+        if unsafe { GetWindowRect(fg, &mut win_rc).is_ok() } {
+            let hmon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+                let mon_rc = mi.rcMonitor;
+                is_fullscreen_app = win_rc.left <= mon_rc.left
+                    && win_rc.top <= mon_rc.top
+                    && win_rc.right >= mon_rc.right
+                    && win_rc.bottom >= mon_rc.bottom;
+            }
+        }
+    }
+
+    SystemSnapshot {
+        active_display_id: "win-active".into(),
+        display_count: display_count.max(1),
+        is_fullscreen_app,
+        frontmost_app,
+        is_awake: true,
+    }
+}
+
+impl SystemProvider for WindowsSystemProvider {
+    fn snapshot(&self, _app: &AppHandle) -> ProviderFuture<'_, ProviderState<SystemSnapshot>> {
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(read_windows_system_sync).await {
+                Ok(data) => ProviderState::Ready { data },
+                Err(err) => ProviderState::Unavailable {
+                    reason: format!("system query failed: {err}"),
+                    fix_hint: "Retry".into(),
+                    permission: None,
+                },
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        app: AppHandle,
+        tx: mpsc::Sender<ProviderState<SystemSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            tokio::spawn(async move {
+                let mut last: Option<ProviderState<SystemSnapshot>> = None;
+                loop {
+                    let next = WindowsSystemProvider.snapshot(&app).await;
+                    if last.as_ref() != Some(&next) {
+                        if tx.send(next.clone()).await.is_err() {
+                            return;
+                        }
+                        last = Some(next);
+                    }
+                    tokio::time::sleep(SYSTEM_POLL_INTERVAL).await;
+                }
+            });
+            Ok(())
+        })
+    }
+}
+
+struct WindowsHudProvider;
+
+impl HudProvider for WindowsHudProvider {
+    fn snapshot(&self) -> ProviderFuture<'_, ProviderState<HudSnapshot>> {
+        Box::pin(async move {
+            ProviderState::Unsupported {
+                reason: "Volume/Brightness HUD replacement is macOS-only".into(),
+            }
+        })
+    }
+
+    fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Unsupported })
+    }
+
+    fn request_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Unsupported })
+    }
+
+    fn subscribe(
+        &self,
+        tx: mpsc::Sender<ProviderState<HudSnapshot>>,
+    ) -> ProviderFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _ = tx.send(self.snapshot().await).await;
+            Ok(())
+        })
     }
 }
