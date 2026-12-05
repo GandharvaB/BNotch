@@ -103,6 +103,11 @@ export default function GlassLab() {
     <div className="glass-lab-page" data-testid="glass-lab-page">
       <aside className="glass-lab-sidebar">
         <div>
+          <img
+            src="/bnotch-logo.jpg"
+            alt="BNotch"
+            style={{ width: "160px", height: "auto", borderRadius: "9999px", marginBottom: "8px" }}
+          />
           <h1 className="glass-lab-title">BNotch Glass Lab</h1>
           <p className="glass-lab-subtitle">
             Tier {capabilities.tier} ({capabilities.os}) · State: {view.kind}

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/bnotch-logo.jpg" alt="BNotch" width="360" />
+</p>
+
 # BNotch
 
 A free, open-source Dynamic Island desktop utility for macOS and Windows with a liquid glass aesthetic.

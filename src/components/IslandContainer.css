@@ -136,6 +136,14 @@
   gap: 8px;
 }
 
+.bnotch-brand-logo {
+  height: 22px;
+  width: auto;
+  border-radius: 9999px;
+  object-fit: cover;
+  border: 1px solid var(--bnotch-chip-border);
+}
+
 .bnotch-expanded-brand {
   font-size: 13px;
   font-weight: 600;

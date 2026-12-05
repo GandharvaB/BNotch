@@ -20,6 +20,7 @@ export function ExpandedWidgetGrid() {
     <div className="bnotch-expanded-panel" data-testid="bnotch-expanded-panel">
       <div className="bnotch-expanded-bar">
         <div className="bnotch-expanded-title-group">
+          <img src="/bnotch-logo.jpg" alt="BNotch" className="bnotch-brand-logo" />
           <span className="bnotch-expanded-brand">BNotch</span>
           {lastNav ? (
             <span className="bnotch-nav-pill" data-testid="bnotch-nav-intent">
