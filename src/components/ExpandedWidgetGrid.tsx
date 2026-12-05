@@ -1,0 +1,188 @@
+import { islandRegistry, useEngineStore } from "../engine/engineStore";
+import type { WidgetSettingField } from "../engine/registry";
+
+export function ExpandedWidgetGrid() {
+  const dispatch = useEngineStore((s) => s.dispatch);
+  const settingsOpen = useEngineStore((s) => s.settingsOpen);
+  const setSettingsOpen = useEngineStore((s) => s.setSettingsOpen);
+  const engineConfig = useEngineStore((s) => s.engineConfig);
+  const gestureConfig = useEngineStore((s) => s.gestureConfig);
+  const updateEngineConfig = useEngineStore((s) => s.updateEngineConfig);
+  const updateGestureConfig = useEngineStore((s) => s.updateGestureConfig);
+  const lastNav = useEngineStore((s) => s.machine.lastNavigationIntent);
+  const typingLocked = useEngineStore((s) => s.machine.typingLocked);
+  useEngineStore((s) => s.registryRevision);
+
+  const allWidgets = islandRegistry.getWidgets(false);
+  const enabledWidgets = allWidgets.filter((w) => w.enabled);
+
+  return (
+    <div className="bnotch-expanded-panel" data-testid="bnotch-expanded-panel">
+      <div className="bnotch-expanded-bar">
+        <div className="bnotch-expanded-title-group">
+          <span className="bnotch-expanded-brand">BNotch</span>
+          {lastNav ? (
+            <span className="bnotch-nav-pill" data-testid="bnotch-nav-intent">
+              Swipe: {lastNav.direction}
+            </span>
+          ) : null}
+          {typingLocked ? <span className="bnotch-lock-pill">Typing Lock</span> : null}
+        </div>
+
+        <div className="bnotch-expanded-actions">
+          <button
+            type="button"
+            className="bnotch-chip-btn"
+            onClick={() => setSettingsOpen(!settingsOpen)}
+          >
+            {settingsOpen ? "Widgets" : "Configure"}
+          </button>
+          <button
+            type="button"
+            className="bnotch-chip-btn"
+            aria-label="Collapse island"
+            onClick={() => dispatch({ type: "swipeUp" })}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      {settingsOpen ? (
+        <div className="bnotch-settings-pane" data-testid="bnotch-widget-settings">
+          <div className="bnotch-settings-row">
+            <label className="bnotch-toggle-label">
+              <input
+                type="checkbox"
+                checked={engineConfig.alwaysOpenOnHover}
+                onChange={(e) => updateEngineConfig({ alwaysOpenOnHover: e.target.checked })}
+              />
+              Always open on hover
+            </label>
+            <label className="bnotch-toggle-label">
+              <input
+                type="checkbox"
+                checked={engineConfig.autoReturnDismissed}
+                onChange={(e) => updateEngineConfig({ autoReturnDismissed: e.target.checked })}
+              />
+              Auto-return dismissed
+            </label>
+            <label className="bnotch-toggle-label">
+              <input
+                type="checkbox"
+                checked={gestureConfig.invertVertical}
+                onChange={(e) => updateGestureConfig({ invertVertical: e.target.checked })}
+              />
+              Invert vertical swipe
+            </label>
+            <label className="bnotch-toggle-label">
+              <input
+                type="checkbox"
+                checked={gestureConfig.invertHorizontal}
+                onChange={(e) => updateGestureConfig({ invertHorizontal: e.target.checked })}
+              />
+              Invert horizontal swipe
+            </label>
+          </div>
+
+          <div className="bnotch-plugin-list">
+            {allWidgets.map((item, index) => (
+              <div key={item.plugin.id} className="bnotch-plugin-row">
+                <label className="bnotch-toggle-label">
+                  <input
+                    type="checkbox"
+                    checked={item.enabled}
+                    onChange={(e) =>
+                      void islandRegistry.setWidgetEnabled(item.plugin.id, e.target.checked)
+                    }
+                  />
+                  {item.plugin.name} ({item.plugin.cellWidth}c)
+                </label>
+
+                <div className="bnotch-plugin-schema">
+                  {Object.entries(item.plugin.settingsSchema).map(
+                    ([key, field]: [string, WidgetSettingField]) => {
+                      if (field.type === "boolean") {
+                        return (
+                          <label key={key} className="bnotch-mini-field">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(item.settings[key])}
+                              onChange={(e) =>
+                                void islandRegistry.updateWidgetSetting(
+                                  item.plugin.id,
+                                  key,
+                                  e.target.checked,
+                                )
+                              }
+                            />
+                            {field.label}
+                          </label>
+                        );
+                      }
+                      if (field.type === "number") {
+                        return (
+                          <label key={key} className="bnotch-mini-field">
+                            <span>{field.label}</span>
+                            <input
+                              type="number"
+                              min={field.min}
+                              max={field.max}
+                              value={Number(item.settings[key] ?? field.default)}
+                              onFocus={() => dispatch({ type: "typingLock", locked: true })}
+                              onBlur={() => dispatch({ type: "typingLock", locked: false })}
+                              onChange={(e) =>
+                                void islandRegistry.updateWidgetSetting(
+                                  item.plugin.id,
+                                  key,
+                                  Number(e.target.value),
+                                )
+                              }
+                            />
+                          </label>
+                        );
+                      }
+                      return null;
+                    },
+                  )}
+                  <button
+                    type="button"
+                    className="bnotch-chip-btn"
+                    disabled={index === 0}
+                    onClick={() => {
+                      if (index === 0) return;
+                      const ids = allWidgets.map((w) => w.plugin.id);
+                      const [moved] = ids.splice(index, 1);
+                      ids.splice(index - 1, 0, moved);
+                      void islandRegistry.reorderWidgets(ids);
+                    }}
+                  >
+                    Move Left
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="bnotch-widget-grid">
+          {enabledWidgets.map((item) => (
+            <div
+              key={item.plugin.id}
+              className="bnotch-widget-cell"
+              style={{ gridColumn: `span ${item.plugin.cellWidth}` }}
+            >
+              {item.plugin.renderExpanded({
+                widgetId: item.plugin.id,
+                settings: item.settings,
+                onUpdateSetting: (key, value) =>
+                  void islandRegistry.updateWidgetSetting(item.plugin.id, key, value),
+                setTypingLock: (locked) => dispatch({ type: "typingLock", locked }),
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

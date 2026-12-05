@@ -2,12 +2,16 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { App } from "../App";
-import { FALLBACK_LAYOUT } from "../lib/tauriBridge";
-import { useIslandStore } from "../store/islandStore";
+import { useEngineStore } from "../engine/engineStore";
+import { createInitialMachineState, DEFAULT_ENGINE_CONFIG } from "../engine/stateMachine";
+import { insetClipPath, rimRingClipPath } from "../glass/clipPaths";
+import { useGlassStore } from "../glass/glassStore";
+import { DARK_GLASS_TOKENS } from "../glass/tokens";
+import { FALLBACK_GLASS_CAPABILITIES, FALLBACK_LAYOUT } from "../lib/tauriBridge";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe("App & IslandShell stub", () => {
+describe("App, IslandContainer & Liquid Glass", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
 
@@ -15,14 +19,19 @@ describe("App & IslandShell stub", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    useIslandStore.setState({
-      islandState: "idle",
+    useEngineStore.setState({
+      machine: createInitialMachineState(),
+      engineConfig: DEFAULT_ENGINE_CONFIG,
       visible: true,
-      hovered: false,
       displayMode: "primary",
       layout: FALLBACK_LAYOUT,
       hitRect: null,
-      settingsStubNotice: false,
+      settingsOpen: false,
+    });
+    useGlassStore.setState({
+      tokens: DARK_GLASS_TOKENS,
+      capabilities: FALLBACK_GLASS_CAPABILITIES,
+      a11yOverrides: { reduceTransparency: null, increaseContrast: null, reduceMotion: null },
     });
   });
 
@@ -33,7 +42,7 @@ describe("App & IslandShell stub", () => {
     container.remove();
   });
 
-  it("renders idle pill and dev debug overlay, and expands on hover", async () => {
+  it("starts as pure black idle pill, reveals glass on peek/expand, and renders Clock + Timer widgets", async () => {
     await act(async () => {
       root.render(<App />);
     });
@@ -42,22 +51,48 @@ describe("App & IslandShell stub", () => {
     const debug = container.querySelector('[data-testid="bnotch-debug-overlay"]');
     expect(pill).not.toBeNull();
     expect(debug).not.toBeNull();
-    expect(pill?.getAttribute("data-hovered")).toBe("false");
-    expect(debug?.textContent).toContain("screen:");
-    expect(debug?.textContent).toContain("notch:");
-    expect(debug?.textContent).toContain("hit:");
+    expect(pill?.getAttribute("data-state")).toBe("idle");
+    expect(pill?.getAttribute("data-glass-active")).toBe("false");
+    expect(container.querySelector('[data-testid="glass-layer-frost"]')).toBeNull();
 
+    // Hover -> peek activates liquid glass layers
+    await act(async () => {
+      pill?.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    });
+    expect(pill?.getAttribute("data-state")).toBe("peek");
+    expect(pill?.getAttribute("data-glass-active")).toBe("true");
+    expect(container.querySelector('[data-testid="glass-layer-frost"]')).not.toBeNull();
+
+    // Click -> expanded renders Clock and Timer widgets
+    await act(async () => {
+      pill?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(pill?.getAttribute("data-state")).toBe("expanded");
+    expect(container.textContent).toContain("Clock");
+    expect(container.textContent).toContain("Demo Timer");
+  });
+
+  it("honours Reduce Transparency by switching backdrop to solid fallback", async () => {
+    useGlassStore.getState().setA11yOverride({ reduceTransparency: true });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+
+    const pill = container.querySelector('[data-testid="bnotch-pill"]');
     await act(async () => {
       pill?.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
     });
 
-    expect(pill?.getAttribute("data-hovered")).toBe("true");
-    expect(pill?.textContent).toContain("BNotch Shell");
+    const backdrop = container.querySelector('[data-testid="glass-layer-backdrop"]');
+    expect(backdrop?.className).toContain("reduce-transparency");
+  });
 
-    await act(async () => {
-      pill?.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
-    });
+  it("generates valid compositor clip-path strings", () => {
+    const inset = insetClipPath(100, 8, 320, 74, 22, 720, 320);
+    expect(inset).toBe("inset(8px 300px 238px 100px round 22px)");
 
-    expect(pill?.getAttribute("data-hovered")).toBe("false");
+    const ring = rimRingClipPath(100, 8, 320, 74, 22, 1.5);
+    expect(ring.startsWith('path(evenodd, "M ')).toBe(true);
   });
 });

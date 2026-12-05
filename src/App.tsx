@@ -1,18 +1,29 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { MotionConfig } from "motion/react";
 import { DebugOverlay } from "./components/DebugOverlay";
-import { IslandShell } from "./components/IslandShell";
+import { IslandContainer } from "./components/IslandContainer";
+import { bootstrapEnginePlugins, useEngineStore } from "./engine/engineStore";
+import { refreshGlassCapabilities, syncBrowserMediaPreferences } from "./glass/capabilities";
+import { useEffectiveAccessibility, useGlassStore } from "./glass/glassStore";
 import { fetchDisplayMode, fetchIslandLayout, subscribeIslandEvents } from "./lib/tauriBridge";
-import { useIslandStore } from "./store/islandStore";
+
+const DevGlassLab = import.meta.env.DEV ? lazy(() => import("./glass/GlassLab")) : null;
 
 export function App() {
-  const setLayout = useIslandStore((s) => s.setLayout);
-  const setDisplayMode = useIslandStore((s) => s.setDisplayMode);
-  const setVisible = useIslandStore((s) => s.setVisible);
-  const triggerSettingsStubNotice = useIslandStore((s) => s.triggerSettingsStubNotice);
+  const setLayout = useEngineStore((s) => s.setLayout);
+  const setDisplayMode = useEngineStore((s) => s.setDisplayMode);
+  const setVisible = useEngineStore((s) => s.setVisible);
+  const setSettingsOpen = useEngineStore((s) => s.setSettingsOpen);
+  const dispatch = useEngineStore((s) => s.dispatch);
+  const setCapabilities = useGlassStore((s) => s.setCapabilities);
+  const a11y = useEffectiveAccessibility();
 
   useEffect(() => {
     let active = true;
+    bootstrapEnginePlugins();
+
+    const stopMediaSync = syncBrowserMediaPreferences();
+    void refreshGlassCapabilities();
 
     void fetchIslandLayout().then((layout) => {
       if (active) setLayout(layout);
@@ -24,19 +35,39 @@ export function App() {
     const unlistenPromise = subscribeIslandEvents({
       onLayout: (layout) => setLayout(layout),
       onVisibility: (visible) => setVisible(visible),
-      onSettingsStub: () => triggerSettingsStubNotice(),
+      onSettingsStub: () => {
+        setSettingsOpen(true);
+        dispatch({ type: "click" });
+      },
+      onGlassCapabilities: (caps) => setCapabilities(caps),
     });
 
     return () => {
       active = false;
+      stopMediaSync();
       void unlistenPromise.then((fns) => fns.forEach((fn) => fn()));
     };
-  }, [setLayout, setDisplayMode, setVisible, triggerSettingsStubNotice]);
+  }, [setLayout, setDisplayMode, setVisible, setSettingsOpen, dispatch, setCapabilities]);
+
+  const isGlassLabRoute =
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    window.location.pathname === "/glass-lab";
+
+  if (isGlassLabRoute && DevGlassLab) {
+    return (
+      <MotionConfig reducedMotion={a11y.reduceMotion ? "always" : "user"}>
+        <Suspense fallback={null}>
+          <DevGlassLab />
+        </Suspense>
+      </MotionConfig>
+    );
+  }
 
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={a11y.reduceMotion ? "always" : "user"}>
       <main className="bnotch-stage">
-        <IslandShell />
+        <IslandContainer />
         <DebugOverlay />
       </main>
     </MotionConfig>

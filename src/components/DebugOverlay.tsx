@@ -1,4 +1,5 @@
-import { useIslandStore } from "../store/islandStore";
+import { useEngineStore } from "../engine/engineStore";
+import { useEffectiveAccessibility, useGlassStore } from "../glass/glassStore";
 import type { LogicalRect } from "../types/island";
 import "./DebugOverlay.css";
 
@@ -8,9 +9,12 @@ function formatRect(rect: LogicalRect | null): string {
 }
 
 export function DebugOverlay() {
-  const layout = useIslandStore((s) => s.layout);
-  const hitRect = useIslandStore((s) => s.hitRect);
-  const visible = useIslandStore((s) => s.visible);
+  const layout = useEngineStore((s) => s.layout);
+  const hitRect = useEngineStore((s) => s.hitRect);
+  const visible = useEngineStore((s) => s.visible);
+  const view = useEngineStore((s) => s.machine.view);
+  const caps = useGlassStore((s) => s.capabilities);
+  const a11y = useEffectiveAccessibility();
 
   if (!import.meta.env.DEV) {
     return null;
@@ -53,6 +57,13 @@ export function DebugOverlay() {
         <div>
           <span className="bnotch-debug-label--hit">hit:</span>{" "}
           {visible ? formatRect(hitRect) : "collapsed (click-through)"}
+        </div>
+        <div>
+          state: {view.kind} · tier: {caps.tier}
+          {caps.native ? " (native)" : ""}
+          {a11y.reduceTransparency ? " [RT]" : ""}
+          {a11y.increaseContrast ? " [IC]" : ""}
+          {a11y.reduceMotion ? " [RM]" : ""}
         </div>
       </div>
     </div>
