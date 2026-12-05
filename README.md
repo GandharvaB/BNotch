@@ -2,7 +2,7 @@
 
 A free, open-source Dynamic Island desktop utility for macOS and Windows with a liquid glass aesthetic.
 
-> **Status:** Prompt 1 of 5 — Window shell, cross-platform Rust traits, notch/display positioning, selective click-through, system tray, and React + Motion hover stub.
+> **Status:** Prompt 2 of 5 — Island engine (`idle` / `peek` / `compact` / `expanded`), compositor-only spring morphing, gestures, plugin registry (Clock & Timer demos), and tiered Liquid Glass design system.
 
 ## Stack
 
@@ -14,7 +14,7 @@ A free, open-source Dynamic Island desktop utility for macOS and Windows with a 
 
 ## Targets
 
-- **macOS:** macOS 14+ (native liquid glass reserved for macOS 26+)
+- **macOS:** macOS 14+ (native `NSGlassEffectView` on macOS 26+)
 - **Windows:** Windows 11 (Windows 10 best-effort)
 
 ## Development
@@ -24,12 +24,19 @@ pnpm install
 pnpm tauri dev
 ```
 
+Dev Glass Lab (browser preview):
+```bash
+pnpm dev
+# Visit http://localhost:5173/glass-lab
+```
+
 ## Verification
 
 ```bash
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm build
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
@@ -38,8 +45,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - [Specification](docs/SPEC.md)
 - [Agent & Architecture Rules](AGENTS.md)
-- [Prompt 1 Manual Test Checklist](docs/MANUAL_TEST_1.md)
-- [Prompt 1 Handoff](docs/HANDOFF_1.md)
+- [Liquid Glass Architecture](docs/GLASS.md)
+- [Performance Report](docs/PERF.md)
+- [Prompt 1 Manual Test Checklist](docs/MANUAL_TEST_1.md) & [Handoff 1](docs/HANDOFF_1.md)
+- [Prompt 2 Manual Test Checklist](docs/MANUAL_TEST_2.md) & [Handoff 2](docs/HANDOFF_2.md)
 
 ## License
 
