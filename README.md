@@ -6,7 +6,7 @@
 
 A free, open-source Dynamic Island desktop utility for macOS and Windows with a liquid glass aesthetic.
 
-> **Status:** Prompt 2 of 5 — Island engine (`idle` / `peek` / `compact` / `expanded`), compositor-only spring morphing, gestures, plugin registry (Clock & Timer demos), and tiered Liquid Glass design system.
+> **Status:** Prompt 3 of 5 — OS-isolated platform services (`MediaProvider`, `CalendarProvider`, `PowerProvider`, Windows-only `NotificationProvider`, `SystemProvider`, Accessibility `HudProvider` stub), typed `"bnotch://provider-event"` bus (`ts-rs`), `useProvider` exponential backoff, and opt-in onboarding.
 
 ## Stack
 
@@ -53,6 +53,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - [Performance Report](docs/PERF.md)
 - [Prompt 1 Manual Test Checklist](docs/MANUAL_TEST_1.md) & [Handoff 1](docs/HANDOFF_1.md)
 - [Prompt 2 Manual Test Checklist](docs/MANUAL_TEST_2.md) & [Handoff 2](docs/HANDOFF_2.md)
+- [Platform Services Architecture](docs/PLATFORM.md)
+- [Prompt 3 Manual Test Checklist](docs/MANUAL_TEST_3.md) & [Handoff 3](docs/HANDOFF_3.md)
 
 ## License
 
