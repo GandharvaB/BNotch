@@ -12,6 +12,11 @@ coverage/
 src-tauri/target/
 src-tauri/gen/schemas/
 
+# Built / downloaded third-party mediaremote-adapter binary artifacts (run scripts/setup-mediaremote-adapter.sh)
+src-tauri/resources/mediaremote-adapter/MediaRemoteAdapter.framework/
+src-tauri/resources/mediaremote-adapter/mediaremote-adapter.pl
+src-tauri/resources/mediaremote-adapter/LICENSE.mediaremote-adapter
+
 # OS / Editor
 .DS_Store
 Thumbs.db
