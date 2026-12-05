@@ -28,16 +28,21 @@ objc2-foundation = { version = "0.3", features = [
   "NSGeometry",
   "NSNotification",
   "NSObject",
+  "NSProcessInfo",
   "NSString",
   "NSThread",
 ] }
 objc2-app-kit = { version = "0.3", features = [
+  "NSAccessibility",
   "NSApplication",
   "NSColor",
   "NSEvent",
+  "NSGraphics",
   "NSPanel",
+  "NSResponder",
   "NSRunningApplication",
   "NSScreen",
+  "NSView",
   "NSWindow",
   "NSWorkspace",
 ] }
@@ -48,6 +53,8 @@ windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
 ] }

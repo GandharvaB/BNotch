@@ -85,3 +85,68 @@ pub struct IslandLayout {
     pub scale_factor: f64,
     pub has_hardware_notch: bool,
 }
+
+/// Liquid glass rendering tier returned by `glass_capabilities`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlassTier {
+    /// macOS 26+ native `NSGlassEffectView` behind webview.
+    A,
+    /// Windows 11 DWM Acrylic + Chromium SVG `feDisplacementMap` refraction.
+    B,
+    /// Solid translucent fallback (older OS or Reduce Transparency enabled).
+    C,
+}
+
+/// Native liquid glass support and active OS accessibility preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlassCapabilities {
+    pub native: bool,
+    pub tier: GlassTier,
+    pub os: String,
+    pub reduce_transparency: bool,
+    pub increase_contrast: bool,
+    pub reduce_motion: bool,
+}
+
+/// Window-local geometry for native glass backdrops (hidden/disabled when idle).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GlassRegionConfig {
+    pub enabled: bool,
+    pub bounds: Option<LogicalRect>,
+    pub corner_radius: f64,
+    pub is_dark: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_capabilities_serializes_expected_shape() {
+        let caps = GlassCapabilities {
+            native: true,
+            tier: GlassTier::A,
+            os: "macOS 26.0.0".into(),
+            reduce_transparency: false,
+            increase_contrast: true,
+            reduce_motion: false,
+        };
+        let json = serde_json::to_value(&caps).expect("serialize capabilities");
+        assert_eq!(json["native"], true);
+        assert_eq!(json["tier"], "A");
+        assert_eq!(json["increase_contrast"], true);
+    }
+
+    #[test]
+    fn glass_region_config_roundtrips() {
+        let cfg = GlassRegionConfig {
+            enabled: true,
+            bounds: Some(LogicalRect::new(80.0, 8.0, 560.0, 228.0)),
+            corner_radius: 26.0,
+            is_dark: true,
+        };
+        let raw = serde_json::to_string(&cfg).expect("serialize region");
+        let parsed: GlassRegionConfig = serde_json::from_str(&raw).expect("deserialize region");
+        assert_eq!(parsed, cfg);
+    }
+}

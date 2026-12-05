@@ -15,7 +15,7 @@ pub fn load_display_mode(app: &AppHandle) -> DisplayMode {
 
     let Some(value) = store.get(DISPLAY_SETTING_KEY) else {
         // Persist default value cleanly on first run.
-        let _ = store.set(
+        store.set(
             DISPLAY_SETTING_KEY,
             serde_json::to_value(DisplayMode::Primary).unwrap_or_default(),
         );

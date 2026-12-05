@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::hit_test::HitTestController;
 use crate::platform::{create_backend, PlatformBackend};
 use crate::positioning::{compute_island_layout, WINDOW_HEIGHT, WINDOW_WIDTH};
-use crate::types::{DisplayMode, IslandLayout, LogicalRect};
+use crate::types::{DisplayMode, GlassCapabilities, GlassRegionConfig, IslandLayout, LogicalRect};
 
 const ISLAND_WINDOW_LABEL: &str = "island";
 
@@ -53,6 +53,26 @@ fn set_display_mode(
 ) -> Result<Option<IslandLayout>, String> {
     settings::save_display_mode(&app, mode)?;
     reposition_island(&app, &state.backend, &state.hit_test, &state.layout)
+}
+
+#[tauri::command]
+fn glass_capabilities(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GlassCapabilities, String> {
+    state.backend.glass_capabilities(&app)
+}
+
+#[tauri::command]
+fn set_glass_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: GlassRegionConfig,
+) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(ISLAND_WINDOW_LABEL) else {
+        return Ok(());
+    };
+    state.backend.set_glass_region(&window, config)
 }
 
 fn reposition_island(
@@ -98,6 +118,8 @@ pub fn run() {
             get_island_layout,
             get_display_mode,
             set_display_mode,
+            glass_capabilities,
+            set_glass_region,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -132,8 +154,21 @@ pub fn run() {
                 wake_hit_test.wake();
             });
 
+            let a11y_app = handle.clone();
+            let a11y_backend = backend.clone();
+            let on_accessibility_change = Arc::new(move || {
+                if let Ok(caps) = a11y_backend.glass_capabilities(&a11y_app) {
+                    let _ = a11y_app.emit("island://glass-capabilities", &caps);
+                }
+            });
+
             backend
-                .start_event_watchers(handle, on_reposition, on_cursor_wake)
+                .start_event_watchers(
+                    handle,
+                    on_reposition,
+                    on_cursor_wake,
+                    on_accessibility_change,
+                )
                 .map_err(std::io::Error::other)?;
 
             Ok(())
