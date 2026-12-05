@@ -1,0 +1,88 @@
+.bnotch-glass-root {
+  position: relative;
+  width: var(--bnotch-window-width);
+  height: var(--bnotch-window-height);
+  pointer-events: none;
+}
+
+.bnotch-glass-shell {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  overflow: hidden;
+  will-change: clip-path, transform, opacity;
+}
+
+.bnotch-glass-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Layer 1: Backdrop (Pure black in idle; transparent over native Tier A/B glass; solid fallback in Tier C) */
+.bnotch-glass-backdrop {
+  z-index: 1;
+  transition: opacity 180ms ease;
+}
+
+.bnotch-glass-backdrop--idle {
+  background: var(--bnotch-idle-bg);
+}
+
+.bnotch-glass-backdrop--native {
+  background: transparent;
+}
+
+.bnotch-glass-backdrop--fallback {
+  background: rgba(16, 20, 29, 0.72);
+}
+
+.bnotch-glass-backdrop--fallback-light {
+  background: rgba(240, 245, 255, 0.78);
+}
+
+.bnotch-glass-backdrop--reduce-transparency-dark {
+  background: #10131a;
+}
+
+.bnotch-glass-backdrop--reduce-transparency-light {
+  background: #eff3fa;
+}
+
+/* Layer 2: Refraction (SVG feDisplacementMap in Chromium/WebView2 Tier B or /glass-lab) */
+.bnotch-glass-refraction {
+  z-index: 2;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 50%,
+    rgba(255, 255, 255, 0.07) 100%
+  );
+}
+
+/* Layer 3: Frost & Tint */
+.bnotch-glass-frost {
+  z-index: 3;
+}
+
+/* Layer 4: Inner Shadow */
+.bnotch-glass-inner-shadow {
+  z-index: 4;
+}
+
+/* Layer 5: Specular Rim Highlight (clipped via MotionValue path(evenodd, ...)) */
+.bnotch-glass-rim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  will-change: clip-path, opacity;
+}
+
+/* Layer 6: Content */
+.bnotch-glass-content {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: auto;
+}
