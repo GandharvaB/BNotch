@@ -1,0 +1,20 @@
+:root {
+  --bnotch-window-width: 720px;
+  --bnotch-window-height: 320px;
+
+  --bnotch-surface-idle: #06070a;
+  --bnotch-surface-hover: #0a0c12;
+  --bnotch-border-subtle: rgba(255, 255, 255, 0.14);
+  --bnotch-text-primary: rgba(244, 246, 250, 0.94);
+  --bnotch-text-muted: rgba(200, 208, 222, 0.68);
+
+  --bnotch-radius-pill: 9999px;
+  --bnotch-radius-expanded: 24px;
+
+  --bnotch-debug-bg: rgba(10, 12, 18, 0.78);
+  --bnotch-debug-screen: #38bdf8;
+  --bnotch-debug-notch: #f59e0b;
+  --bnotch-debug-hit: #34d399;
+  --bnotch-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bnotch-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

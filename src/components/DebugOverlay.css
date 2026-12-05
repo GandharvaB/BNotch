@@ -1,0 +1,47 @@
+.bnotch-debug-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bnotch-debug-box {
+  position: absolute;
+  pointer-events: none;
+}
+
+.bnotch-debug-box--notch {
+  border: 1px dashed var(--bnotch-debug-notch);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.bnotch-debug-box--hit {
+  border: 1px solid var(--bnotch-debug-hit);
+  background: rgba(52, 211, 153, 0.08);
+}
+
+.bnotch-debug-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bnotch-debug-bg);
+  border: 1px solid var(--bnotch-border-subtle);
+  font-family: var(--bnotch-font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--bnotch-text-primary);
+  pointer-events: none;
+}
+
+.bnotch-debug-label--screen {
+  color: var(--bnotch-debug-screen);
+}
+
+.bnotch-debug-label--notch {
+  color: var(--bnotch-debug-notch);
+}
+
+.bnotch-debug-label--hit {
+  color: var(--bnotch-debug-hit);
+}
