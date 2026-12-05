@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { IslandContainer } from "../components/IslandContainer";
-import { useEngineStore } from "../engine/engineStore";
+import { bootstrapEnginePlugins, useEngineStore } from "../engine/engineStore";
 import { GestureRecognizer, type RecognizedGesture } from "../engine/gestures";
 import { useDemoTimerStore } from "../engine/demos/timerPlugin";
+import { mockDriver } from "../providers/mockDriver";
+import { startProviderEngineBridge } from "../providers/providerEngineBridge";
+import { useProviderStore } from "../providers/providerStore";
+import { dispatchMockAction, setBackendProviderMode } from "../providers/useProvider";
 import { useEffectiveAccessibility, useGlassStore } from "./glassStore";
 import "./GlassLab.css";
 
@@ -72,10 +76,18 @@ export default function GlassLab() {
   const gestureConfig = useEngineStore((s) => s.gestureConfig);
   const updateGestureConfig = useEngineStore((s) => s.updateGestureConfig);
   const dispatch = useEngineStore((s) => s.dispatch);
+  const providerMode = useProviderStore((s) => s.mode);
+  const mediaState = useProviderStore((s) => s.states.media);
+  const [simWinNotif, setSimWinNotif] = useState(false);
 
   useEffect(() => {
+    bootstrapEnginePlugins();
+    const stopProviders = startProviderEngineBridge();
     setForceRefractionPreview(true);
-    return () => setForceRefractionPreview(false);
+    return () => {
+      stopProviders();
+      setForceRefractionPreview(false);
+    };
   }, [setForceRefractionPreview]);
 
   const emitSyntheticWheel = (deltaX: number, deltaY: number) => {
@@ -452,6 +464,83 @@ export default function GlassLab() {
             />
             Invert horizontal
           </label>
+        </section>
+
+        <section className="glass-lab-section" data-testid="glass-lab-mock-providers">
+          <h2>Mock Provider Driver</h2>
+          <div className="glass-lab-btn-row">
+            <button
+              type="button"
+              className={`glass-lab-btn ${providerMode === "mock" ? "glass-lab-btn--active" : ""}`}
+              onClick={() =>
+                void setBackendProviderMode(providerMode === "mock" ? "native" : "mock")
+              }
+            >
+              Mode: {providerMode}
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => void dispatchMockAction({ command: "mediaTogglePlay" })}
+            >
+              {mediaState.kind === "ready" && mediaState.data.is_playing
+                ? "Pause Media"
+                : "Play Media"}
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => void dispatchMockAction({ command: "mediaNextTrack" })}
+            >
+              Next Track
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => void dispatchMockAction({ command: "mediaPrevTrack" })}
+            >
+              Prev Track
+            </button>
+          </div>
+          <div className="glass-lab-btn-row">
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() =>
+                void dispatchMockAction({
+                  command: "calendarTriggerSoon",
+                  title: "Release Standup",
+                  minutes_from_now: 5,
+                })
+              }
+            >
+              Event Starting Soon
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() =>
+                void dispatchMockAction({
+                  command: "powerSetPlugged",
+                  on_ac_power: true,
+                  battery_percent: 84,
+                })
+              }
+            >
+              Plug AC
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => {
+                const next = !simWinNotif;
+                setSimWinNotif(next);
+                mockDriver.setNotificationsSupported(next);
+              }}
+            >
+              {simWinNotif ? "Simulate macOS" : "Simulate Win11"}
+            </button>
+          </div>
         </section>
       </aside>
 

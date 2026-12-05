@@ -6,6 +6,7 @@ import { bootstrapEnginePlugins, useEngineStore } from "./engine/engineStore";
 import { refreshGlassCapabilities, syncBrowserMediaPreferences } from "./glass/capabilities";
 import { useEffectiveAccessibility, useGlassStore } from "./glass/glassStore";
 import { fetchDisplayMode, fetchIslandLayout, subscribeIslandEvents } from "./lib/tauriBridge";
+import { startProviderEngineBridge } from "./providers/providerEngineBridge";
 
 const DevGlassLab = import.meta.env.DEV ? lazy(() => import("./glass/GlassLab")) : null;
 
@@ -21,6 +22,7 @@ export function App() {
   useEffect(() => {
     let active = true;
     bootstrapEnginePlugins();
+    const stopProviders = startProviderEngineBridge();
 
     const stopMediaSync = syncBrowserMediaPreferences();
     void refreshGlassCapabilities();
@@ -44,6 +46,7 @@ export function App() {
 
     return () => {
       active = false;
+      stopProviders();
       stopMediaSync();
       void unlistenPromise.then((fns) => fns.forEach((fn) => fn()));
     };

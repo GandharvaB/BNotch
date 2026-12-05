@@ -48,7 +48,7 @@ export function computeTargetBox(
         radius: radii.idle,
       };
     case "compact": {
-      const width = Math.max(276, idle.width + 112);
+      const width = Math.max(304, idle.width + 136);
       const height = Math.max(38, idle.height);
       return {
         x: centerX - width / 2,
@@ -70,8 +70,8 @@ export function computeTargetBox(
       };
     }
     case "expanded": {
-      const width = 560;
-      const height = 228;
+      const width = 600;
+      const height = 272;
       return {
         x: centerX - width / 2,
         y: idle.y,

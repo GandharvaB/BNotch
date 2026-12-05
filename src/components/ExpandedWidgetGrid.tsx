@@ -1,7 +1,13 @@
+import { useState } from "react";
 import { islandRegistry, useEngineStore } from "../engine/engineStore";
 import type { WidgetSettingField } from "../engine/registry";
+import { useProviderStore } from "../providers/providerStore";
+import { completeProviderOnboarding } from "../providers/useProvider";
+import { OnboardingPanel } from "./OnboardingPanel";
+import { PowerBadge } from "./PowerBadge";
 
 export function ExpandedWidgetGrid() {
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const dispatch = useEngineStore((s) => s.dispatch);
   const settingsOpen = useEngineStore((s) => s.settingsOpen);
   const setSettingsOpen = useEngineStore((s) => s.setSettingsOpen);
@@ -13,7 +19,14 @@ export function ExpandedWidgetGrid() {
   const typingLocked = useEngineStore((s) => s.machine.typingLocked);
   useEngineStore((s) => s.registryRevision);
 
-  const allWidgets = islandRegistry.getWidgets(false);
+  const notificationsState = useProviderStore((s) => s.states.notifications);
+  const onboardingLoaded = useProviderStore((s) => s.onboardingLoaded);
+  const onboardingCompleted = useProviderStore((s) => s.onboardingCompleted);
+
+  const notificationsUnsupported = notificationsState.kind === "unsupported";
+  const allWidgets = islandRegistry
+    .getWidgets(false)
+    .filter((w) => !(notificationsUnsupported && w.plugin.id === "live-notifications"));
   const enabledWidgets = allWidgets.filter((w) => w.enabled);
 
   return (
@@ -22,6 +35,7 @@ export function ExpandedWidgetGrid() {
         <div className="bnotch-expanded-title-group">
           <img src="/bnotch-logo.jpg" alt="BNotch" className="bnotch-brand-logo" />
           <span className="bnotch-expanded-brand">BNotch</span>
+          <PowerBadge />
           {lastNav ? (
             <span className="bnotch-nav-pill" data-testid="bnotch-nav-intent">
               Swipe: {lastNav.direction}
@@ -33,8 +47,21 @@ export function ExpandedWidgetGrid() {
         <div className="bnotch-expanded-actions">
           <button
             type="button"
-            className="bnotch-chip-btn"
-            onClick={() => setSettingsOpen(!settingsOpen)}
+            className={`bnotch-chip-btn ${permissionsOpen ? "bnotch-chip-btn--primary" : ""}`}
+            onClick={() => {
+              setPermissionsOpen((v) => !v);
+              setSettingsOpen(false);
+            }}
+          >
+            {permissionsOpen ? "Widgets" : "Permissions"}
+          </button>
+          <button
+            type="button"
+            className={`bnotch-chip-btn ${settingsOpen ? "bnotch-chip-btn--primary" : ""}`}
+            onClick={() => {
+              setPermissionsOpen(false);
+              setSettingsOpen(!settingsOpen);
+            }}
           >
             {settingsOpen ? "Widgets" : "Configure"}
           </button>
@@ -49,7 +76,33 @@ export function ExpandedWidgetGrid() {
         </div>
       </div>
 
-      {settingsOpen ? (
+      {onboardingLoaded && !onboardingCompleted && !permissionsOpen && !settingsOpen ? (
+        <div className="bnotch-onboarding-callout" data-testid="bnotch-onboarding-callout">
+          <span className="bnotch-peek-subtitle">
+            First-run check: permissions stay off until you enable a feature.
+          </span>
+          <div className="bnotch-timer-actions">
+            <button
+              type="button"
+              className="bnotch-chip-btn bnotch-chip-btn--primary"
+              onClick={() => setPermissionsOpen(true)}
+            >
+              Review Permissions
+            </button>
+            <button
+              type="button"
+              className="bnotch-chip-btn"
+              onClick={() => void completeProviderOnboarding(true)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {permissionsOpen ? (
+        <OnboardingPanel />
+      ) : settingsOpen ? (
         <div className="bnotch-settings-pane" data-testid="bnotch-widget-settings">
           <div className="bnotch-settings-row">
             <label className="bnotch-toggle-label">
