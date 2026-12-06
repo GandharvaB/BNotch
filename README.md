@@ -6,7 +6,7 @@
 
 A free, open-source Dynamic Island desktop utility for macOS and Windows with a liquid glass aesthetic.
 
-> **Status:** Prompt 3 of 5 — OS-isolated platform services (`MediaProvider`, `CalendarProvider`, `PowerProvider`, Windows-only `NotificationProvider`, `SystemProvider`, Accessibility `HudProvider` stub), typed `"bnotch://provider-event"` bus (`ts-rs`), `useProvider` exponential backoff, and opt-in onboarding.
+> **Status:** Prompt 4 of 5 — Full user-facing product: Media visualizers/marquee/flash, Calendar filters, Files Tray & top-edge Drop Area with safe non-shell Pipelines, Quick Widgets (`Notes`, `To-dos`, `Timer/Stopwatch/Pomodoro`, `Battery`, opt-in `Mirror`), separate accessible `Settings` window (`General`, `Gestures`, `Activities`, `Widgets`, `Files`, `Glass`, `About`), `active`/`all` multi-display support, global shortcut, and `i18next` (`en`).
 
 ## Stack
 
@@ -55,6 +55,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - [Prompt 2 Manual Test Checklist](docs/MANUAL_TEST_2.md) & [Handoff 2](docs/HANDOFF_2.md)
 - [Platform Services Architecture](docs/PLATFORM.md)
 - [Prompt 3 Manual Test Checklist](docs/MANUAL_TEST_3.md) & [Handoff 3](docs/HANDOFF_3.md)
+- [Prompt 4 Manual Test Checklist](docs/MANUAL_TEST_4.md) & [Handoff 4](docs/HANDOFF_4.md)
 
 ## License
 
