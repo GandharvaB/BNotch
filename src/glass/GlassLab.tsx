@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
+import "../i18n";
 import { IslandContainer } from "../components/IslandContainer";
 import { bootstrapEnginePlugins, useEngineStore } from "../engine/engineStore";
 import { GestureRecognizer, type RecognizedGesture } from "../engine/gestures";
 import { useDemoTimerStore } from "../engine/demos/timerPlugin";
+import { openSettingsWindow } from "../lib/tauriBridge";
 import { mockDriver } from "../providers/mockDriver";
 import { startProviderEngineBridge } from "../providers/providerEngineBridge";
 import { useProviderStore } from "../providers/providerStore";
 import { dispatchMockAction, setBackendProviderMode } from "../providers/useProvider";
+import { useFilesStore } from "../store/filesStore";
 import { useEffectiveAccessibility, useGlassStore } from "./glassStore";
 import "./GlassLab.css";
 
@@ -539,6 +542,23 @@ export default function GlassLab() {
               }}
             >
               {simWinNotif ? "Simulate macOS" : "Simulate Win11"}
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => {
+                void useFilesStore.getState().ingestPaths(["/Users/demo/Desktop/design-brief.pdf"]);
+                useFilesStore.getState().setDropOverlayManualOpen(true);
+              }}
+            >
+              Simulate Drop
+            </button>
+            <button
+              type="button"
+              className="glass-lab-btn"
+              onClick={() => void openSettingsWindow()}
+            >
+              Open Settings
             </button>
           </div>
         </section>

@@ -1,0 +1,147 @@
+{
+  "translation": {
+    "app": {
+      "name": "BNotch",
+      "tagline": "Liquid Glass Dynamic Island"
+    },
+    "common": {
+      "close": "Close",
+      "save": "Save",
+      "cancel": "Cancel",
+      "reset": "Reset",
+      "delete": "Delete",
+      "remove": "Remove",
+      "clearAll": "Clear All",
+      "add": "Add",
+      "browse": "Browse...",
+      "enabled": "Enabled",
+      "retry": "Retry",
+      "openSettings": "Settings Window",
+      "done": "Done"
+    },
+    "expanded": {
+      "widgets": "Widgets",
+      "configure": "Configure",
+      "permissions": "Permissions",
+      "filesDrop": "Drop Area",
+      "settings": "Settings",
+      "typingLock": "Typing Lock"
+    },
+    "media": {
+      "title": "Now Playing",
+      "waiting": "Waiting for playback...",
+      "disabled": "Media provider is disabled.",
+      "enable": "Enable Media",
+      "play": "Play",
+      "pause": "Pause",
+      "next": "Next",
+      "prev": "Prev",
+      "seek": "Seek playback position",
+      "visualizerStyles": {
+        "bars": "Bars",
+        "waves": "Waves",
+        "pulse": "Pulse"
+      },
+      "colorModes": {
+        "colorful": "Artwork Tint",
+        "white": "Pure White"
+      }
+    },
+    "calendar": {
+      "title": "Calendar",
+      "disabled": "Enable Calendar to view upcoming events or subscribe to an ICS feed.",
+      "enable": "Enable Calendar",
+      "empty": "No events match your current filters.",
+      "inMinutes": "in {{minutes}}m",
+      "live": "LIVE",
+      "soon": "Soon",
+      "addIcs": "+ ICS",
+      "eventsView": "Events"
+    },
+    "files": {
+      "title": "Files Tray",
+      "dropHere": "Drop files anywhere on the tray or onto a pipeline action",
+      "copyIntoTray": "Copy into tray",
+      "referenceOnly": "Keep file reference",
+      "removeSelected": "Remove Selected",
+      "clearAll": "Clear All",
+      "missing": "Missing or moved",
+      "offline": "Volume offline",
+      "network": "Network volume",
+      "dragHint": "Drag selected items to another app",
+      "pipelinesTitle": "Drop Pipelines",
+      "addToTray": "Add to Files Tray"
+    },
+    "widgets": {
+      "notes": {
+        "title": "Notes",
+        "placeholder": "Quick note or Markdown...",
+        "markdown": "Markdown",
+        "plain": "Plain Text",
+        "preview": "Preview",
+        "edit": "Edit",
+        "saved": "Saved"
+      },
+      "todos": {
+        "title": "To-dos",
+        "placeholder": "Add a task...",
+        "empty": "All tasks complete"
+      },
+      "timer": {
+        "title": "Timer",
+        "modes": {
+          "timer": "Timer",
+          "stopwatch": "Stopwatch",
+          "pomodoro": "Pomodoro"
+        },
+        "start": "Start",
+        "pause": "Pause",
+        "reset": "Reset",
+        "lap": "Lap",
+        "focus": "Focus",
+        "shortBreak": "Short Break",
+        "longBreak": "Long Break"
+      },
+      "battery": {
+        "title": "Battery",
+        "acPower": "AC Power",
+        "charging": "Charging",
+        "onBattery": "On Battery",
+        "remaining": "{{minutes}}m left"
+      },
+      "mirror": {
+        "title": "Mirror",
+        "requestAccess": "Request Camera Access",
+        "permissionHint": "Camera remains off until you grant access.",
+        "startCamera": "Turn On Mirror",
+        "stopCamera": "Turn Off Mirror",
+        "denied": "Camera permission denied or unavailable."
+      }
+    },
+    "settings": {
+      "windowTitle": "BNotch Settings",
+      "tabs": {
+        "general": "General",
+        "gestures": "Gestures",
+        "activities": "Activities",
+        "widgets": "Widgets",
+        "files": "Files",
+        "glass": "Glass",
+        "about": "About"
+      },
+      "general": {
+        "displayMode": "Display Placement",
+        "displayPrimary": "Primary display",
+        "displayActive": "Active display (follows cursor / focus)",
+        "displayAll": "All connected displays",
+        "launchAtLogin": "Launch BNotch at login",
+        "globalShortcut": "Global toggle shortcut",
+        "language": "Language",
+        "backup": "Configuration Backup & Reset",
+        "exportJson": "Export JSON",
+        "importJson": "Import JSON",
+        "resetAll": "Reset All Settings"
+      }
+    }
+  }
+}

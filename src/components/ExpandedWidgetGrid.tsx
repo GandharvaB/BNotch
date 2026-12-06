@@ -1,12 +1,16 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { islandRegistry, useEngineStore } from "../engine/engineStore";
 import type { WidgetSettingField } from "../engine/registry";
+import { openSettingsWindow } from "../lib/tauriBridge";
 import { useProviderStore } from "../providers/providerStore";
 import { completeProviderOnboarding } from "../providers/useProvider";
+import { useFilesStore } from "../store/filesStore";
 import { OnboardingPanel } from "./OnboardingPanel";
 import { PowerBadge } from "./PowerBadge";
 
 export function ExpandedWidgetGrid() {
+  const { t } = useTranslation();
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const dispatch = useEngineStore((s) => s.dispatch);
   const settingsOpen = useEngineStore((s) => s.settingsOpen);
@@ -47,13 +51,27 @@ export function ExpandedWidgetGrid() {
         <div className="bnotch-expanded-actions">
           <button
             type="button"
+            className="bnotch-chip-btn"
+            onClick={() => useFilesStore.getState().setDropOverlayManualOpen(true)}
+          >
+            {t("expanded.filesDrop")}
+          </button>
+          <button
+            type="button"
+            className="bnotch-chip-btn"
+            onClick={() => void openSettingsWindow()}
+          >
+            {t("expanded.settings")}
+          </button>
+          <button
+            type="button"
             className={`bnotch-chip-btn ${permissionsOpen ? "bnotch-chip-btn--primary" : ""}`}
             onClick={() => {
               setPermissionsOpen((v) => !v);
               setSettingsOpen(false);
             }}
           >
-            {permissionsOpen ? "Widgets" : "Permissions"}
+            {permissionsOpen ? t("expanded.widgets") : t("expanded.permissions")}
           </button>
           <button
             type="button"
@@ -63,7 +81,7 @@ export function ExpandedWidgetGrid() {
               setSettingsOpen(!settingsOpen);
             }}
           >
-            {settingsOpen ? "Widgets" : "Configure"}
+            {settingsOpen ? t("expanded.widgets") : t("expanded.configure")}
           </button>
           <button
             type="button"
@@ -71,7 +89,7 @@ export function ExpandedWidgetGrid() {
             aria-label="Collapse island"
             onClick={() => dispatch({ type: "swipeUp" })}
           >
-            Close
+            {t("common.close")}
           </button>
         </div>
       </div>

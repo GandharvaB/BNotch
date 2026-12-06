@@ -1,11 +1,14 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { WidgetRenderContext } from "../engine/registry";
+import { filterCalendarEvents, minutesUntilEvent } from "../providers/calendarFilter";
 import { useProviderStore } from "../providers/providerStore";
 import {
   addCalendarIcsSubscription,
   removeCalendarIcsSubscription,
   useProvider,
 } from "../providers/useProvider";
+import { useSettingsStore } from "../store/settingsStore";
 import type { CalendarEvent } from "../types/generated";
 import { ProviderUnavailableBanner } from "./ProviderUnavailableBanner";
 
@@ -22,7 +25,9 @@ function formatEventTime(startMs: number): string {
 
 export function CalendarCompactLeading() {
   const { data } = useProvider("calendar");
-  const urgent = data ? pickUrgentEvent(data.events) : undefined;
+  const calSettings = useSettingsStore((s) => s.settings.calendar);
+  const filtered = data ? filterCalendarEvents(data.events, calSettings) : [];
+  const urgent = pickUrgentEvent(filtered);
   return (
     <span className="bnotch-slot-leading" data-testid="calendar-compact-leading">
       <span className="bnotch-pulse-dot bnotch-pulse-dot--active" aria-hidden="true" />
@@ -33,19 +38,30 @@ export function CalendarCompactLeading() {
 
 export function CalendarCompactTrailing() {
   const { data } = useProvider("calendar");
-  const urgent = data ? pickUrgentEvent(data.events) : undefined;
+  const calSettings = useSettingsStore((s) => s.settings.calendar);
+  const filtered = data ? filterCalendarEvents(data.events, calSettings) : [];
+  const urgent = pickUrgentEvent(filtered);
   if (!urgent) return null;
+
+  const mins = minutesUntilEvent(urgent.start_ms);
+  const badge = urgent.is_live
+    ? "Now"
+    : mins <= 60
+      ? `in ${mins}m`
+      : formatEventTime(urgent.start_ms);
 
   return (
     <span className="bnotch-slot-trailing bnotch-truncate" data-testid="calendar-compact-trailing">
-      {urgent.title} ({formatEventTime(urgent.start_ms)})
+      {urgent.title} ({badge})
     </span>
   );
 }
 
 export function CalendarPeekView() {
   const { data } = useProvider("calendar");
-  const urgent = data ? (pickUrgentEvent(data.events) ?? data.events[0]) : undefined;
+  const calSettings = useSettingsStore((s) => s.settings.calendar);
+  const filtered = data ? filterCalendarEvents(data.events, calSettings) : [];
+  const urgent = pickUrgentEvent(filtered) ?? filtered[0];
 
   if (!urgent) {
     return (
@@ -64,16 +80,23 @@ export function CalendarPeekView() {
           {urgent.location ? ` · ${urgent.location}` : ""}
         </span>
       </div>
-      <span className="bnotch-peek-badge">{urgent.is_live ? "LIVE" : "Calendar"}</span>
+      <span className="bnotch-peek-badge">
+        {urgent.is_live ? "LIVE" : `in ${minutesUntilEvent(urgent.start_ms)}m`}
+      </span>
     </div>
   );
 }
 
 export function CalendarWidgetCard({ ctx }: { ctx: WidgetRenderContext }) {
+  const { t } = useTranslation();
   const { data, unavailable, isDisabled, setEnabled, requestPermission, openSettings, refresh } =
     useProvider("calendar");
   const icsUrls = useProviderStore((s) => s.icsUrls);
+  const calSettings = useSettingsStore((s) => s.settings.calendar);
+  const updateSettings = useSettingsStore((s) => s.updateSettings);
+
   const [showIcsInput, setShowIcsInput] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   const [icsDraft, setIcsDraft] = useState("");
   const [icsError, setIcsError] = useState<string | null>(null);
 
@@ -92,17 +115,15 @@ export function CalendarWidgetCard({ ctx }: { ctx: WidgetRenderContext }) {
     return (
       <div className="bnotch-widget-card" data-testid="calendar-widget-disabled">
         <div className="bnotch-widget-header">
-          <span className="bnotch-widget-label">Calendar</span>
+          <span className="bnotch-widget-label">{t("calendar.title")}</span>
         </div>
-        <div className="bnotch-peek-subtitle">
-          Enable Calendar to view upcoming events or subscribe to an ICS feed.
-        </div>
+        <div className="bnotch-peek-subtitle">{t("calendar.disabled")}</div>
         <button
           type="button"
           className="bnotch-chip-btn bnotch-chip-btn--primary"
           onClick={() => void setEnabled(true)}
         >
-          Enable Calendar
+          {t("calendar.enable")}
         </button>
       </div>
     );
@@ -124,26 +145,106 @@ export function CalendarWidgetCard({ ctx }: { ctx: WidgetRenderContext }) {
     );
   }
 
-  const events = (data?.events ?? []).slice(0, 3);
+  const calendars = data?.calendars ?? [];
+  const filteredEvents = filterCalendarEvents(data?.events ?? [], calSettings);
+  const events = filteredEvents.slice(0, 4);
+
+  const toggleCalendarId = (id: string) => {
+    void updateSettings((curr) => {
+      const exists = curr.calendar.calendarFilterIds.includes(id);
+      const next = exists
+        ? curr.calendar.calendarFilterIds.filter((x) => x !== id)
+        : [...curr.calendar.calendarFilterIds, id];
+      return { ...curr, calendar: { ...curr.calendar, calendarFilterIds: next } };
+    });
+  };
 
   return (
     <div className="bnotch-widget-card" data-testid="calendar-widget-card">
       <div className="bnotch-widget-header">
-        <span className="bnotch-widget-label">Calendar</span>
-        <button
-          type="button"
-          className="bnotch-chip-btn"
-          onClick={() => setShowIcsInput((v) => !v)}
-        >
-          {showIcsInput ? "Events" : "+ ICS"}
-        </button>
+        <span className="bnotch-widget-label">
+          {t("calendar.title")} (-{calSettings.daysBehind}d/+{calSettings.daysAhead}d)
+        </span>
+        <div className="bnotch-timer-actions">
+          <button
+            type="button"
+            className={`bnotch-chip-btn ${showFilters ? "bnotch-chip-btn--primary" : ""}`}
+            onClick={() => {
+              setShowFilters((v) => !v);
+              setShowIcsInput(false);
+            }}
+          >
+            Filters
+          </button>
+          <button
+            type="button"
+            className="bnotch-chip-btn"
+            onClick={() => {
+              setShowIcsInput((v) => !v);
+              setShowFilters(false);
+            }}
+          >
+            {showIcsInput ? t("calendar.eventsView") : t("calendar.addIcs")}
+          </button>
+        </div>
       </div>
 
-      {showIcsInput ? (
+      {showFilters ? (
+        <div className="bnotch-timer-controls" data-testid="calendar-filters-pane">
+          <div className="bnotch-settings-row">
+            <label className="bnotch-mini-field">
+              <input
+                type="checkbox"
+                checked={calSettings.showAllDayEvents}
+                onChange={(e) =>
+                  void updateSettings((curr) => ({
+                    ...curr,
+                    calendar: { ...curr.calendar, showAllDayEvents: e.target.checked },
+                  }))
+                }
+              />
+              All-day
+            </label>
+            <label className="bnotch-mini-field">
+              <input
+                type="checkbox"
+                checked={calSettings.showMultiDayEvents}
+                onChange={(e) =>
+                  void updateSettings((curr) => ({
+                    ...curr,
+                    calendar: { ...curr.calendar, showMultiDayEvents: e.target.checked },
+                  }))
+                }
+              />
+              Multi-day
+            </label>
+          </div>
+          {calendars.length > 0 ? (
+            <div className="bnotch-timer-actions">
+              {calendars.map((cal) => {
+                const active =
+                  calSettings.calendarFilterIds.length === 0 ||
+                  calSettings.calendarFilterIds.includes(cal.id);
+                return (
+                  <button
+                    key={cal.id}
+                    type="button"
+                    className={`bnotch-chip-btn ${active ? "bnotch-chip-btn--primary" : ""}`}
+                    onClick={() => toggleCalendarId(cal.id)}
+                  >
+                    {cal.title}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : showIcsInput ? (
         <div className="bnotch-timer-controls">
           <input
             type="url"
             className="bnotch-timer-input"
+            aria-label="ICS feed URL"
             placeholder="https://example.com/calendar.ics"
             value={icsDraft}
             onFocus={() => ctx.setTypingLock(true)}
@@ -170,7 +271,7 @@ export function CalendarWidgetCard({ ctx }: { ctx: WidgetRenderContext }) {
                     className="bnotch-chip-btn"
                     onClick={() => void removeCalendarIcsSubscription(url)}
                   >
-                    Remove
+                    {t("common.remove")}
                   </button>
                 </div>
               ))}
@@ -178,17 +279,21 @@ export function CalendarWidgetCard({ ctx }: { ctx: WidgetRenderContext }) {
           ) : null}
         </div>
       ) : events.length === 0 ? (
-        <div className="bnotch-peek-subtitle">No events scheduled today.</div>
+        <div className="bnotch-peek-subtitle">{t("calendar.empty")}</div>
       ) : (
         <div className="bnotch-calendar-list">
           {events.map((evt) => (
             <div key={evt.id} className="bnotch-calendar-row" data-testid="calendar-event-row">
               <div className="bnotch-calendar-row-main">
                 <span className="bnotch-calendar-title bnotch-truncate">{evt.title}</span>
-                <span className="bnotch-peek-subtitle">{formatEventTime(evt.start_ms)}</span>
+                <span className="bnotch-peek-subtitle">
+                  {evt.calendar_name} · {formatEventTime(evt.start_ms)}
+                </span>
               </div>
               {evt.is_live || evt.starts_soon ? (
-                <span className="bnotch-peek-badge">{evt.is_live ? "LIVE" : "Soon"}</span>
+                <span className="bnotch-peek-badge">
+                  {evt.is_live ? t("calendar.live") : `in ${minutesUntilEvent(evt.start_ms)}m`}
+                </span>
               ) : null}
             </div>
           ))}

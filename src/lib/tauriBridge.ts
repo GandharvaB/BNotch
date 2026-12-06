@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type {
   DisplayMode,
   GlassCapabilities,
@@ -41,6 +42,21 @@ export async function setNativeGlassRegion(config: GlassRegionConfig): Promise<v
   await invoke("set_glass_region", { config });
 }
 
+export async function setKeyboardFocusAllowed(allowed: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_keyboard_focus_allowed", { allowed });
+}
+
+export async function openSettingsWindow(): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof window !== "undefined") {
+      window.open("/settings", "bnotch-settings", "width=880,height=640");
+    }
+    return;
+  }
+  await invoke("open_settings_window");
+}
+
 export async function fetchGlassCapabilities(): Promise<GlassCapabilities> {
   if (!isTauriRuntime()) {
     return FALLBACK_GLASS_CAPABILITIES;
@@ -68,17 +84,44 @@ export async function subscribeIslandEvents(handlers: {
   onVisibility: (visible: boolean) => void;
   onSettingsStub: () => void;
   onGlassCapabilities: (caps: GlassCapabilities) => void;
+  onToggleHotkey?: () => void;
+  onExternalDrag?: (active: boolean) => void;
+  onNativeDrop?: (paths: string[], logicalX: number, logicalY: number) => void;
+  onNativeDragLeave?: () => void;
 }): Promise<UnlistenFn[]> {
   if (!isTauriRuntime()) {
     return [];
   }
-  const unlisteners = await Promise.all([
+  const listeners = await Promise.all([
     listen<IslandLayout>("island://layout", (event) => handlers.onLayout(event.payload)),
     listen<boolean>("island://visibility", (event) => handlers.onVisibility(event.payload)),
     listen("island://settings-stub", () => handlers.onSettingsStub()),
     listen<GlassCapabilities>("island://glass-capabilities", (event) =>
       handlers.onGlassCapabilities(event.payload),
     ),
+    listen("island://toggle-hotkey", () => handlers.onToggleHotkey?.()),
+    listen<boolean>("island://external-drag", (event) => handlers.onExternalDrag?.(event.payload)),
   ]);
-  return unlisteners;
+
+  try {
+    const scale = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const unlistenDrag = await getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "enter") {
+        handlers.onExternalDrag?.(true);
+      } else if (event.payload.type === "leave") {
+        handlers.onExternalDrag?.(false);
+        handlers.onNativeDragLeave?.();
+      } else if (event.payload.type === "drop") {
+        handlers.onExternalDrag?.(false);
+        handlers.onNativeDrop?.(
+          event.payload.paths,
+          event.payload.position.x / scale,
+          event.payload.position.y / scale,
+        );
+      }
+    });
+    return [...listeners, unlistenDrag];
+  } catch {
+    return listeners;
+  }
 }

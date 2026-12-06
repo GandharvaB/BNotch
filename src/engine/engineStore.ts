@@ -17,6 +17,7 @@ import {
   timerActivityPlugin,
   useDemoTimerStore,
 } from "./demos/timerPlugin";
+import { registerQuickWidgets } from "../components/widgets/quickWidgetPlugins";
 
 export const islandRegistry = new PluginRegistry();
 
@@ -163,6 +164,7 @@ export function bootstrapEnginePlugins(): void {
       },
     }),
   );
+  registerQuickWidgets(islandRegistry);
 
   void islandRegistry.hydrate();
 
@@ -170,9 +172,8 @@ export function bootstrapEnginePlugins(): void {
     window.setInterval(() => {
       const timer = useDemoTimerStore.getState();
       if (!timer.running) return;
-      const willFinish = timer.remainingSec <= 1;
-      timer.tick();
-      if (willFinish) {
+      const res = timer.tick();
+      if (res.finishedTimer) {
         useEngineStore.getState().dispatch({
           type: "activityEnded",
           activityId: "demo-timer",

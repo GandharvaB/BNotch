@@ -12,10 +12,12 @@ import { useEngineStore } from "../engine/engineStore";
 import { GlassSurface } from "../glass/GlassSurface";
 import { insetClipPath, rimRingClipPath } from "../glass/clipPaths";
 import { useEffectiveAccessibility, useGlassStore } from "../glass/glassStore";
-import { reportHitRect, setNativeGlassRegion } from "../lib/tauriBridge";
+import { reportHitRect, setKeyboardFocusAllowed, setNativeGlassRegion } from "../lib/tauriBridge";
+import { useFilesStore } from "../store/filesStore";
 import type { IslandLayout, LogicalRect } from "../types/island";
 import type { IslandViewState } from "../engine/stateMachine";
 import { CompactSlotView } from "./CompactSlotView";
+import { DropAreaOverlay } from "./DropAreaOverlay";
 import { ExpandedWidgetGrid } from "./ExpandedWidgetGrid";
 import "./IslandContainer.css";
 
@@ -99,10 +101,23 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
 
   const tokens = useGlassStore((s) => s.tokens);
   const a11y = useEffectiveAccessibility();
+  const externalDragActive = useFilesStore((s) => s.externalDragActive);
+  const dropOverlayManualOpen = useFilesStore((s) => s.dropOverlayManualOpen);
+  const setDropOverlayManualOpen = useFilesStore((s) => s.setDropOverlayManualOpen);
 
-  const view = machine.view;
+  const dropModeActive = externalDragActive || dropOverlayManualOpen;
+  const view: IslandViewState = useMemo(
+    () => (dropModeActive ? { kind: "expanded" } : machine.view),
+    [dropModeActive, machine.view],
+  );
   const isIdle = view.kind === "idle";
   const isGlassMode = view.kind === "peek" || view.kind === "expanded";
+
+  useEffect(() => {
+    if (!previewMode) {
+      void setKeyboardFocusAllowed(machine.typingLocked);
+    }
+  }, [machine.typingLocked, previewMode]);
 
   const targetBox = useMemo(
     () =>
@@ -272,8 +287,9 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
         filter: { duration: 0.16 },
       };
 
-  const contentKey =
-    view.kind === "compact"
+  const contentKey = dropModeActive
+    ? "drop-area"
+    : view.kind === "compact"
       ? `compact:${view.activityId}`
       : view.kind === "peek"
         ? `peek:${view.activityId ?? "default"}`
@@ -361,6 +377,19 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
           width: `${targetBox.width}px`,
           height: `${targetBox.height}px`,
         }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            if (dropOverlayManualOpen) {
+              setDropOverlayManualOpen(false);
+            } else if (machine.view.kind === "expanded") {
+              dispatch({ type: "typingLock", locked: false });
+              dispatch({ type: "swipeUp" });
+              if (!previewMode) {
+                void setKeyboardFocusAllowed(false);
+              }
+            }
+          }
+        }}
       >
         <AnimatePresence initial={false}>
           <motion.div
@@ -377,14 +406,20 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
             }
             transition={contentTransition}
           >
-            {view.kind === "idle" ? <div className="bnotch-idle-notch-dot" /> : null}
-            {view.kind === "peek" ? (
-              <CompactSlotView activityId={view.activityId} isPeeking />
-            ) : null}
-            {view.kind === "compact" ? (
-              <CompactSlotView activityId={view.activityId} isPeeking={false} />
-            ) : null}
-            {view.kind === "expanded" ? <ExpandedWidgetGrid /> : null}
+            {dropModeActive ? (
+              <DropAreaOverlay />
+            ) : (
+              <>
+                {view.kind === "idle" ? <div className="bnotch-idle-notch-dot" /> : null}
+                {view.kind === "peek" ? (
+                  <CompactSlotView activityId={view.activityId} isPeeking />
+                ) : null}
+                {view.kind === "compact" ? (
+                  <CompactSlotView activityId={view.activityId} isPeeking={false} />
+                ) : null}
+                {view.kind === "expanded" ? <ExpandedWidgetGrid /> : null}
+              </>
+            )}
           </motion.div>
         </AnimatePresence>
       </div>
