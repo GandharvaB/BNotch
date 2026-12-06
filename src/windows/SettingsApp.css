@@ -1,0 +1,301 @@
+.settings-root {
+  min-height: 100vh;
+  background: #0b101b;
+  color: #f8fafc;
+  font-family: var(--bnotch-font-sans);
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-root[data-theme="light"] {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 24px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.settings-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-brand-logo {
+  height: 30px;
+  width: auto;
+  border-radius: 9999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.settings-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #b8c4d8;
+}
+
+.settings-root[data-theme="light"] .settings-subtitle {
+  color: #334155;
+}
+
+.settings-tablist {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 0 24px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.settings-root[data-theme="light"] .settings-tablist {
+  background: rgba(226, 232, 240, 0.65);
+}
+
+.settings-tab {
+  position: relative;
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: #cbd5e1;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 12px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.settings-root[data-theme="light"] .settings-tab {
+  color: #334155;
+}
+
+.settings-tab[aria-selected="true"] {
+  color: #5eead4;
+}
+
+.settings-root[data-theme="light"] .settings-tab[aria-selected="true"] {
+  color: #0f766e;
+}
+
+.settings-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid currentColor;
+}
+
+.settings-main {
+  flex: 1;
+  padding: 20px 24px 28px;
+  max-width: 960px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.settings-root :is(button, input, select, textarea, a):focus-visible {
+  outline: 3px solid #5eead4;
+  outline-offset: 2px;
+}
+
+.settings-root[data-theme="light"] :is(button, input, select, textarea, a):focus-visible {
+  outline: 3px solid #0f766e;
+}
+
+.settings-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-card {
+  background: #131b2c;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-root[data-theme="light"] .settings-card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.settings-section-heading {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.settings-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.settings-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-height: 28px;
+}
+
+.settings-input,
+.settings-select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  background: #0b101b;
+  color: #f8fafc;
+  font-size: 13px;
+}
+
+.settings-root[data-theme="light"] .settings-input,
+.settings-root[data-theme="light"] .settings-select {
+  background: #f8fafc;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.25);
+}
+
+.settings-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: #1e293b;
+  color: #f8fafc;
+  border-radius: 9px;
+  padding: 7px 13px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  min-height: 32px;
+}
+
+.settings-root[data-theme="light"] .settings-btn {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.settings-btn--primary {
+  background: #5eead4;
+  border-color: #5eead4;
+  color: #042f2e;
+}
+
+.settings-root[data-theme="light"] .settings-btn--primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+
+.settings-btn--danger {
+  background: #7f1d1d;
+  border-color: #f87171;
+  color: #fef2f2;
+}
+
+.settings-preview-stage {
+  position: relative;
+  height: 290px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background:
+    radial-gradient(circle at 20% 20%, #1d4ed8 0%, transparent 45%),
+    radial-gradient(circle at 80% 35%, #0f766e 0%, transparent 50%), #090d16;
+}
+
+.settings-preview-stage[data-wallpaper="sunset"] {
+  background:
+    radial-gradient(circle at 25% 25%, #db2777 0%, transparent 45%),
+    radial-gradient(circle at 75% 40%, #ea580c 0%, transparent 50%), #1f1224;
+}
+
+.settings-preview-stage[data-wallpaper="light"] {
+  background:
+    radial-gradient(circle at 25% 20%, #bae6fd 0%, transparent 48%),
+    radial-gradient(circle at 75% 35%, #fed7aa 0%, transparent 52%), #e2e8f0;
+}
+
+.settings-preview-canvas {
+  width: 720px;
+  height: 320px;
+  position: relative;
+  transform: scale(0.92);
+  transform-origin: top center;
+}
+
+.settings-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.settings-root[data-theme="light"] .settings-list-item {
+  background: #f8fafc;
+}
+
+.settings-status-msg {
+  font-size: 13px;
+  color: #5eead4;
+}
+
+.settings-root[data-theme="light"] .settings-status-msg {
+  color: #0f766e;
+}
+
+.settings-error-msg {
+  font-size: 13px;
+  color: #fca5a5;
+}
+
+.settings-root[data-theme="light"] .settings-error-msg {
+  color: #b91c1c;
+}
+
+.settings-about-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  font-size: 13px;
+}
+
+.settings-range-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+}
