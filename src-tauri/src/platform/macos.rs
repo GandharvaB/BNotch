@@ -22,17 +22,16 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
     NSApplicationDidChangeScreenParametersNotification, NSBitmapImageFileType, NSBitmapImageRep,
     NSColor, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSource, NSEvent,
-    NSEventMask, NSMainMenuWindowLevel, NSPasteboard, NSPasteboardNameDrag,
-    NSPasteboardWriting, NSRunningApplication, NSScreen, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSEventMask, NSMainMenuWindowLevel, NSPasteboard, NSPasteboardNameDrag, NSPasteboardWriting,
+    NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowOrderingMode, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
     NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
     NSWorkspaceDidWakeNotification,
 };
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore};
 use objc2_foundation::{
     NSArray, NSData, NSDate, NSDictionary, NSError, NSNotification, NSNotificationCenter, NSNumber,
-    NSObject, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLVolumeIsLocalKey,
+    NSObject, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURLVolumeIsLocalKey, NSURL,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -250,7 +249,9 @@ fn ensure_or_update_glass_view(
         return Ok(());
     }
 
-    let bounds = config.bounds.unwrap_or(LogicalRect::new(0.0, 0.0, 0.0, 0.0));
+    let bounds = config
+        .bounds
+        .unwrap_or(LogicalRect::new(0.0, 0.0, 0.0, 0.0));
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         if let Some(existing) = guard.as_ref() {
             existing.0.setHidden(true);
@@ -791,8 +792,8 @@ fn ensure_drag_source_class() -> &'static AnyClass {
         if let Some(existing) = AnyClass::get(name) {
             return existing;
         }
-        let mut builder = ClassBuilder::new(name, NSObject::class())
-            .expect("failed to build BNotchDragSource");
+        let mut builder =
+            ClassBuilder::new(name, NSObject::class()).expect("failed to build BNotchDragSource");
         extern "C" fn mask(
             _this: NonNull<AnyObject>,
             _cmd: Sel,
@@ -823,8 +824,7 @@ fn start_macos_drag_on_main(window: &WebviewWindow, paths: &[String]) -> Result<
     let ns_ptr = window
         .ns_window()
         .map_err(|e| format!("failed to acquire NSWindow: {e}"))?;
-    let ptr = NonNull::new(ns_ptr.cast::<NSWindow>())
-        .ok_or_else(|| "null NSWindow".to_string())?;
+    let ptr = NonNull::new(ns_ptr.cast::<NSWindow>()).ok_or_else(|| "null NSWindow".to_string())?;
     let ns_window = unsafe { ptr.as_ref() };
     let content_view = ns_window
         .contentView()
@@ -857,14 +857,10 @@ fn start_macos_drag_on_main(window: &WebviewWindow, paths: &[String]) -> Result<
 
     let source_cls = ensure_drag_source_class();
     let source_obj: Retained<AnyObject> = unsafe { msg_send![source_cls, new] };
-    let source_proto = unsafe {
-        &*(Retained::as_ptr(&source_obj) as *const ProtocolObject<dyn NSDraggingSource>)
-    };
-    let _session = content_view.beginDraggingSessionWithItems_event_source(
-        &ns_items,
-        &event,
-        source_proto,
-    );
+    let source_proto =
+        unsafe { &*(Retained::as_ptr(&source_obj) as *const ProtocolObject<dyn NSDraggingSource>) };
+    let _session =
+        content_view.beginDraggingSessionWithItems_event_source(&ns_items, &event, source_proto);
     Ok(())
 }
 
@@ -897,7 +893,10 @@ struct MacosMediaProvider {
 }
 
 impl MacosMediaProvider {
-    async fn query_adapter_once(&self, paths: &AdapterPaths) -> Result<Option<MediaSnapshot>, String> {
+    async fn query_adapter_once(
+        &self,
+        paths: &AdapterPaths,
+    ) -> Result<Option<MediaSnapshot>, String> {
         let output = tokio::time::timeout(
             OS_CALL_TIMEOUT,
             tokio::process::Command::new("/usr/bin/perl")
@@ -1218,7 +1217,9 @@ impl MediaProvider for MacosMediaProvider {
                     format!(r#"tell application "{app_name}" to previous track"#)
                 }
                 MediaControlCommand::Seek { position_sec } => {
-                    format!(r#"tell application "{app_name}" to set player position to {position_sec:.2}"#)
+                    format!(
+                        r#"tell application "{app_name}" to set player position to {position_sec:.2}"#
+                    )
                 }
             };
 
@@ -1393,8 +1394,10 @@ impl CalendarProvider for MacosCalendarProvider {
                             });
                         }
 
-                        let start_date = NSDate::dateWithTimeIntervalSince1970(start_ms as f64 / 1000.0);
-                        let end_date = NSDate::dateWithTimeIntervalSince1970(end_ms as f64 / 1000.0);
+                        let start_date =
+                            NSDate::dateWithTimeIntervalSince1970(start_ms as f64 / 1000.0);
+                        let end_date =
+                            NSDate::dateWithTimeIntervalSince1970(end_ms as f64 / 1000.0);
                         let predicate = store.predicateForEventsWithStartDate_endDate_calendars(
                             &start_date,
                             &end_date,
@@ -1404,8 +1407,10 @@ impl CalendarProvider for MacosCalendarProvider {
                         let mut out_events = Vec::with_capacity(ek_events.count());
                         for idx in 0..ek_events.count() {
                             let ev = ek_events.objectAtIndex(idx);
-                            let s_ms = (ev.startDate().timeIntervalSince1970() * 1000.0).round() as i64;
-                            let e_ms = (ev.endDate().timeIntervalSince1970() * 1000.0).round() as i64;
+                            let s_ms =
+                                (ev.startDate().timeIntervalSince1970() * 1000.0).round() as i64;
+                            let e_ms =
+                                (ev.endDate().timeIntervalSince1970() * 1000.0).round() as i64;
                             let cal = ev.calendar();
                             let cal_id = cal
                                 .as_ref()
@@ -1431,7 +1436,9 @@ impl CalendarProvider for MacosCalendarProvider {
                                 end_ms: e_ms,
                                 all_day: ev.isAllDay(),
                                 location: ev.location().map(|s| s.to_string()),
-                                url: ev.URL().and_then(|u| u.absoluteString().map(|s| s.to_string())),
+                                url: ev
+                                    .URL()
+                                    .and_then(|u| u.absoluteString().map(|s| s.to_string())),
                                 color: None,
                                 is_live,
                                 starts_soon,
@@ -1476,7 +1483,8 @@ impl CalendarProvider for MacosCalendarProvider {
 
     fn permission_state(&self) -> ProviderFuture<'_, PermissionState> {
         Box::pin(async move {
-            let status = unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) };
+            let status =
+                unsafe { EKEventStore::authorizationStatusForEntityType(EKEntityType::Event) };
             map_ek_auth_status(status)
         })
     }
@@ -1501,7 +1509,8 @@ impl CalendarProvider for MacosCalendarProvider {
                         }
                     }
                 });
-                let ptr = (&*block as *const block2::DynBlock<dyn Fn(Bool, *mut NSError)>).cast_mut();
+                let ptr =
+                    (&*block as *const block2::DynBlock<dyn Fn(Bool, *mut NSError)>).cast_mut();
                 store.requestFullAccessToEventsWithCompletion(ptr);
             });
 
@@ -1672,8 +1681,7 @@ fn query_macos_system_sync(app: &AppHandle) -> Result<SystemSnapshot, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     app.run_on_main_thread(move || {
         let res = (|| -> Result<SystemSnapshot, String> {
-            let mtm = MainThreadMarker::new()
-                .ok_or_else(|| "expected main thread".to_string())?;
+            let mtm = MainThreadMarker::new().ok_or_else(|| "expected main thread".to_string())?;
             let screens = NSScreen::screens(mtm);
             let display_count = screens.count() as u32;
             let active_display_id = NSScreen::mainScreen(mtm)
@@ -1688,11 +1696,9 @@ fn query_macos_system_sync(app: &AppHandle) -> Result<SystemSnapshot, String> {
 
             let ns_app = NSApplication::sharedApplication(mtm);
             let pres = ns_app.currentSystemPresentationOptions();
-            let is_fullscreen_app = pres.contains(
-                objc2_app_kit::NSApplicationPresentationOptions::FullScreen,
-            ) || pres.contains(
-                objc2_app_kit::NSApplicationPresentationOptions::HideMenuBar,
-            );
+            let is_fullscreen_app = pres
+                .contains(objc2_app_kit::NSApplicationPresentationOptions::FullScreen)
+                || pres.contains(objc2_app_kit::NSApplicationPresentationOptions::HideMenuBar);
 
             Ok(SystemSnapshot {
                 active_display_id,

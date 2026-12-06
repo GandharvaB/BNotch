@@ -12,8 +12,7 @@ use tokio::sync::mpsc;
 use windows::core::{s, w, HSTRING, PCWSTR};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
-    GlobalSystemMediaTransportControlsSession,
-    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::{Buffer, InputStreamOptions};
@@ -21,14 +20,12 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARA
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint,
     MonitorFromWindow, HDC, HMONITOR, HRGN, MONITORINFO, MONITORINFOEXW, MONITORINFOF_PRIMARY,
-    MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, DRIVE_REMOTE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Ole::{
-    IDropSource, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK,
-};
+use windows::Win32::System::Ole::{IDropSource, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -43,12 +40,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, RegisterClassW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowRgn, SystemParametersInfoW,
-    TranslateMessage, GWL_EXSTYLE, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST, MSG,
+    TranslateMessage, GWLP_USERDATA, GWL_EXSTYLE, HWND_MESSAGE, HWND_TOPMOST, MSG,
     PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_THEMECHANGED, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::artwork::ArtworkPaletteCache;
@@ -99,11 +96,7 @@ fn hwnd_from_window(window: &WebviewWindow) -> Result<HWND, String> {
     Ok(HWND(raw.0))
 }
 
-fn apply_island_ex_styles_with_focus(
-    hwnd: HWND,
-    force_frame_changed: bool,
-    allow_key_focus: bool,
-) {
+fn apply_island_ex_styles_with_focus(hwnd: HWND, force_frame_changed: bool, allow_key_focus: bool) {
     unsafe {
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let base = (current & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0;
@@ -144,11 +137,7 @@ fn query_windows_version() -> (u32, u32, u32) {
             ..Default::default()
         };
         if rtl_get_version(&mut info) == 0 {
-            return (
-                info.dwMajorVersion,
-                info.dwMinorVersion,
-                info.dwBuildNumber,
-            );
+            return (info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber);
         }
     }
     (10, 0, 0)
@@ -341,11 +330,7 @@ impl PlatformBackend for WindowsBackend {
 
     fn reapply_styles_after_cursor_toggle(&self, window: &WebviewWindow) -> Result<(), String> {
         let hwnd = hwnd_from_window(window)?;
-        apply_island_ex_styles_with_focus(
-            hwnd,
-            false,
-            self.allow_key_focus.load(Ordering::SeqCst),
-        );
+        apply_island_ex_styles_with_focus(hwnd, false, self.allow_key_focus.load(Ordering::SeqCst));
         Ok(())
     }
 
@@ -946,7 +931,9 @@ impl MediaProvider for WindowsMediaProvider {
                         if let Ok(manager) = op.get() {
                             let wake_sess = wake_init.clone();
                             let _ = manager.CurrentSessionChanged(&TypedEventHandler::new(
-                                move |mgr: &Option<GlobalSystemMediaTransportControlsSessionManager>,
+                                move |mgr: &Option<
+                                    GlobalSystemMediaTransportControlsSessionManager,
+                                >,
                                       _| {
                                     if let Some(m) = mgr {
                                         if let Ok(s) = m.GetCurrentSession() {
@@ -1011,11 +998,7 @@ struct WindowsCalendarProvider;
 
 impl CalendarProvider for WindowsCalendarProvider {
     fn list_calendars(&self) -> ProviderFuture<'_, ProviderState<Vec<CalendarInfo>>> {
-        Box::pin(async move {
-            ProviderState::Ready {
-                data: Vec::new(),
-            }
-        })
+        Box::pin(async move { ProviderState::Ready { data: Vec::new() } })
     }
 
     fn list_events(
@@ -1042,8 +1025,14 @@ impl CalendarProvider for WindowsCalendarProvider {
                 match ics::fetch_ics_url(url).await {
                     Ok(body) => {
                         let cal_id = format!("ics-{idx}");
-                        let (info, mut parsed) =
-                            ics::parse_ics_events(&cal_id, "ICS Calendar", &body, start_ms, end_ms, now_ms);
+                        let (info, mut parsed) = ics::parse_ics_events(
+                            &cal_id,
+                            "ICS Calendar",
+                            &body,
+                            start_ms,
+                            end_ms,
+                            now_ms,
+                        );
                         calendars.push(info);
                         events.append(&mut parsed);
                     }
@@ -1195,14 +1184,17 @@ mod win_notif_impl {
         }
         let Ok(listener) = UserNotificationListener::Current() else {
             return ProviderState::Unsupported {
-                reason: "UserNotificationListener requires Windows 10/11 AppContainer/identity".into(),
+                reason: "UserNotificationListener requires Windows 10/11 AppContainer/identity"
+                    .into(),
             };
         };
 
         if listener.GetAccessStatus() != Ok(UserNotificationListenerAccessStatus::Allowed) {
             return ProviderState::Unavailable {
                 reason: "Windows Notification listener access is not granted".into(),
-                fix_hint: "Grant Notification access in Windows Settings -> Privacy -> Notifications".into(),
+                fix_hint:
+                    "Grant Notification access in Windows Settings -> Privacy -> Notifications"
+                        .into(),
                 permission: Some(PermissionKind::Notifications),
             };
         }
@@ -1227,7 +1219,10 @@ mod win_notif_impl {
         let count = list.Size().unwrap_or(0).min(12);
         for idx in 0..count {
             if let Ok(notif) = list.GetAt(idx) {
-                let id = notif.Id().map(|v| v.to_string()).unwrap_or_else(|_| format!("win-{idx}"));
+                let id = notif
+                    .Id()
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|_| format!("win-{idx}"));
                 let app_name = notif
                     .AppInfo()
                     .and_then(|a| a.DisplayInfo())
@@ -1336,7 +1331,12 @@ struct WindowsSystemProvider;
 fn read_windows_system_sync() -> SystemSnapshot {
     let mut display_count: u32 = 0;
     let ptr = (&mut display_count as *mut u32) as isize;
-    unsafe extern "system" fn count_proc(_: HMONITOR, _: HDC, _: *mut RECT, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn count_proc(
+        _: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
         let count = &mut *(lparam.0 as *mut u32);
         *count += 1;
         BOOL(1)

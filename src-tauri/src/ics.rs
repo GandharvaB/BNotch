@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -5,6 +6,8 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use crate::provider_types::{CalendarEvent, CalendarInfo};
 
 const ICS_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ICS_URL_LEN: usize = 2048;
+const MAX_ICS_BYTES: usize = 2 * 1024 * 1024;
 const STARTS_SOON_WINDOW_MS: i64 = 15 * 60 * 1000;
 
 #[derive(Debug, Default)]
@@ -19,20 +22,114 @@ struct RawVEvent {
     rrule: Option<String>,
 }
 
-/// Validates and downloads a user-added ICS calendar feed with a strict 5s timeout.
-pub async fn fetch_ics_url(url: &str) -> Result<String, String> {
+fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    let is_cgnat = oct[0] == 100 && (oct[1] & 0xc0) == 64;
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || is_cgnat
+}
+
+fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
+    let seg = ip.segments();
+    let is_ula = (seg[0] & 0xfe00) == 0xfc00;
+    let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let mapped_disallowed = if seg[0] == 0
+        && seg[1] == 0
+        && seg[2] == 0
+        && seg[3] == 0
+        && seg[4] == 0
+        && seg[5] == 0xffff
+    {
+        let mapped = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            (seg[6] & 0xff) as u8,
+            (seg[7] >> 8) as u8,
+            (seg[7] & 0xff) as u8,
+        );
+        is_disallowed_ipv4(mapped)
+    } else {
+        false
+    };
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_ula
+        || is_link_local
+        || mapped_disallowed
+}
+
+/// Validates an external `.ics` subscription URL against scheme, length, and loopback/private/link-local hosts.
+pub fn validate_ics_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ICS_URL_LEN {
+        return Err(format!(
+            "ICS URL must be between 1 and {MAX_ICS_URL_LEN} characters"
+        ));
+    }
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("ICS URL must start with https:// or http://".into());
     }
 
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("invalid ICS URL: {e}"))?;
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err("ICS URL must use https:// or http://".into());
+    }
+
+    let Some(raw_host) = parsed.host_str() else {
+        return Err("ICS URL must specify a valid host".into());
+    };
+    let normalized_host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if normalized_host == "localhost" || normalized_host.ends_with(".localhost") {
+        return Err(format!("disallowed local host in ICS URL: {raw_host}"));
+    }
+
+    if let Ok(ip) = normalized_host.parse::<IpAddr>() {
+        let disallowed = match ip {
+            IpAddr::V4(v4) => is_disallowed_ipv4(v4),
+            IpAddr::V6(v6) => is_disallowed_ipv6(v6),
+        };
+        if disallowed {
+            return Err(format!(
+                "disallowed loopback, private, or link-local address in ICS URL: {raw_host}"
+            ));
+        }
+    }
+
+    Ok(parsed.to_string())
+}
+
+/// Validates and downloads a user-added ICS calendar feed with strict timeout, SSRF, and size limits.
+pub async fn fetch_ics_url(url: &str) -> Result<String, String> {
+    let clean_url = validate_ics_url(url)?;
+
     let client = reqwest::Client::builder()
         .timeout(ICS_FETCH_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.stop()
+            } else if validate_ics_url(attempt.url().as_str()).is_err() {
+                attempt.error("ICS redirect to disallowed internal address")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| format!("failed to build HTTP client: {e}"))?;
 
     let resp = client
-        .get(trimmed)
+        .get(&clean_url)
         .send()
         .await
         .map_err(|e| format!("ICS request failed: {e}"))?;
@@ -40,10 +137,21 @@ pub async fn fetch_ics_url(url: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("ICS server returned HTTP {}", resp.status()));
     }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_ICS_BYTES as u64 {
+            return Err(format!("ICS feed exceeds {MAX_ICS_BYTES} byte limit"));
+        }
+    }
 
-    resp.text()
+    let bytes = resp
+        .bytes()
         .await
-        .map_err(|e| format!("failed to read ICS response body: {e}"))
+        .map_err(|e| format!("failed to read ICS response body: {e}"))?;
+    if bytes.len() > MAX_ICS_BYTES {
+        return Err(format!("ICS feed exceeds {MAX_ICS_BYTES} byte limit"));
+    }
+
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Parses an RFC 5545 `.ics` payload and normalizes events overlapping `[range_start_ms, range_end_ms]`.
@@ -273,7 +381,9 @@ fn expand_simple_rrule(start_ms: i64, rrule: &str, range_end_ms: i64) -> Vec<i64
         _ => return vec![start_ms],
     };
 
-    let limit_ms = until_ms.map(|u| u.min(range_end_ms)).unwrap_or(range_end_ms);
+    let limit_ms = until_ms
+        .map(|u| u.min(range_end_ms))
+        .unwrap_or(range_end_ms);
     let max_items = count.unwrap_or(64).min(128);
     let mut out = Vec::new();
     let mut cur = start_ms;
@@ -406,8 +516,15 @@ END:VCALENDAR";
     }
 
     #[tokio::test]
-    async fn rejects_non_http_ics_urls_without_network() {
+    async fn rejects_non_http_and_internal_ics_urls_without_network() {
         let err = fetch_ics_url("file:///etc/passwd").await.unwrap_err();
         assert!(err.contains("https://"));
+
+        assert!(validate_ics_url("http://127.0.0.1:8080/cal.ics").is_err());
+        assert!(validate_ics_url("http://localhost/cal.ics").is_err());
+        assert!(validate_ics_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_ics_url("http://10.0.0.5/private.ics").is_err());
+        assert!(validate_ics_url("http://[::1]/local.ics").is_err());
+        assert!(validate_ics_url("https://calendar.example.org/holidays.ics").is_ok());
     }
 }

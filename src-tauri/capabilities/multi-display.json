@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "multi-display",
+  "description": "Read-only mirror capabilities for secondary BNotch island windows",
+  "windows": ["island-display-*"],
+  "permissions": [
+    "core:default",
+    "store:allow-load",
+    "store:allow-get-store",
+    "store:allow-get",
+    "store:allow-reload",
+    "autostart:allow-is-enabled"
+  ]
+}

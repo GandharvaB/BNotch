@@ -283,9 +283,7 @@ mod tests {
                 .write_to(&mut cursor, ImageFormat::Jpeg)
                 .expect("encode jpeg");
         } else {
-            dyn_img
-                .write_to(&mut cursor, format)
-                .expect("encode png");
+            dyn_img.write_to(&mut cursor, format).expect("encode png");
         }
         cursor.into_inner()
     }

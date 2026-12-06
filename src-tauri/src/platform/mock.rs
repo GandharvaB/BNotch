@@ -196,7 +196,10 @@ pub struct MockProviderBundle {
 }
 
 impl MockProviderBundle {
-    pub fn apply_action(&self, action: MockDriverAction) -> Result<Option<CalendarSnapshot>, String> {
+    pub fn apply_action(
+        &self,
+        action: MockDriverAction,
+    ) -> Result<Option<CalendarSnapshot>, String> {
         let mut guard = self
             .shared
             .lock()

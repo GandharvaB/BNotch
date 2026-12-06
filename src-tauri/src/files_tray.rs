@@ -14,6 +14,7 @@ use crate::provider_types::{TrayFileItem, TrayFileStatus};
 const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_COPY_BYTES: u64 = 200 * 1024 * 1024;
 const THUMB_SIZE_PX: u32 = 48;
+pub const MAX_TRAY_ITEMS: usize = 250;
 
 pub fn sanitize_raw_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
@@ -29,7 +30,27 @@ pub fn sanitize_raw_path(raw: &str) -> Result<PathBuf, String> {
             return Err(format!("path traversal is not allowed: {trimmed}"));
         }
     }
+    if !path.is_absolute() {
+        return Err(format!("relative paths are not allowed: {trimmed}"));
+    }
     Ok(path)
+}
+
+/// Re-validates persisted tray items sent from frontend IPC.
+pub fn validate_tray_items(items: Vec<TrayFileItem>) -> Result<Vec<TrayFileItem>, String> {
+    if items.len() > MAX_TRAY_ITEMS {
+        return Err(format!(
+            "tray item limit exceeded ({} > {MAX_TRAY_ITEMS})",
+            items.len()
+        ));
+    }
+    for item in &items {
+        sanitize_raw_path(&item.path)?;
+        if !item.original_path.trim().is_empty() {
+            sanitize_raw_path(&item.original_path)?;
+        }
+    }
+    Ok(items)
 }
 
 fn sanitize_basename(raw: &str) -> String {
@@ -229,11 +250,39 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn rejects_traversal_and_empty_paths() {
+    fn rejects_traversal_relative_and_empty_paths() {
         assert!(sanitize_raw_path("").is_err());
+        assert!(sanitize_raw_path("relative/notes.txt").is_err());
         assert!(sanitize_raw_path("/tmp/../etc/passwd").is_err());
         assert!(sanitize_raw_path("/tmp/ok\0bad").is_err());
         assert!(sanitize_raw_path("/tmp/valid.txt").is_ok());
+    }
+
+    #[test]
+    fn validates_tray_item_limits_and_paths() {
+        let ok = TrayFileItem {
+            id: "1".into(),
+            name: "a.txt".into(),
+            path: "/tmp/a.txt".into(),
+            original_path: "/tmp/a.txt".into(),
+            is_copied: false,
+            is_dir: false,
+            size_bytes: 0,
+            is_network_volume: false,
+            status: TrayFileStatus::Ok,
+            thumbnail_data_url: None,
+            added_at_ms: 0,
+        };
+        assert!(validate_tray_items(vec![ok.clone()]).is_ok());
+
+        let bad = TrayFileItem {
+            path: "relative/escape.txt".into(),
+            ..ok.clone()
+        };
+        assert!(validate_tray_items(vec![bad]).is_err());
+
+        let too_many = vec![ok; MAX_TRAY_ITEMS + 1];
+        assert!(validate_tray_items(too_many).is_err());
     }
 
     #[test]

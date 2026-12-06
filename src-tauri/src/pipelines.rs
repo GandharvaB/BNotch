@@ -39,7 +39,8 @@ pub fn default_built_in_pipelines() -> Vec<PipelineDefinition> {
         PipelineDefinition {
             id: "builtin-copy-zip".into(),
             name: "Stage Copy + ZIP".into(),
-            description: "Copy dropped files into a folder and compress an archive alongside.".into(),
+            description: "Copy dropped files into a folder and compress an archive alongside."
+                .into(),
             enabled: true,
             built_in: true,
             steps: vec![PipelineStep::ZipArchive {
@@ -88,6 +89,11 @@ pub fn validate_directory_target(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+const BLOCKED_SCRIPT_EXTENSIONS: &[&str] = &[
+    "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "sh", "zsh", "bash",
+    "command",
+];
+
 pub fn validate_app_target(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -104,9 +110,16 @@ pub fn validate_app_target(raw: &str) -> Result<String, String> {
     {
         return Err(format!("unsafe application target rejected: {trimmed}"));
     }
-    for comp in Path::new(trimmed).components() {
+    let path = Path::new(trimmed);
+    for comp in path.components() {
         if matches!(comp, Component::ParentDir) {
             return Err("application path cannot contain '..'".into());
+        }
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if BLOCKED_SCRIPT_EXTENSIONS.contains(&lower.as_str()) {
+            return Err(format!("script targets are not allowed: {trimmed}"));
         }
     }
     Ok(trimmed.to_string())
@@ -171,8 +184,8 @@ fn zip_add_recursive(
     if depth > MAX_DIR_ZIP_DEPTH || *count >= MAX_DIR_ZIP_ENTRIES {
         return Ok(());
     }
-    let meta = fs::symlink_metadata(src)
-        .map_err(|e| format!("failed to read {}: {e}", src.display()))?;
+    let meta =
+        fs::symlink_metadata(src).map_err(|e| format!("failed to read {}: {e}", src.display()))?;
     if meta.file_type().is_symlink() {
         return Ok(());
     }
@@ -213,6 +226,9 @@ fn zip_add_recursive(
     Ok(())
 }
 
+const MAX_PIPELINE_INPUTS: usize = 100;
+const MAX_PIPELINE_STEPS: usize = 12;
+
 pub fn execute_pipeline(
     backend: &dyn PlatformBackend,
     pipeline: &PipelineDefinition,
@@ -220,6 +236,18 @@ pub fn execute_pipeline(
 ) -> Result<PipelineRunResult, String> {
     if raw_inputs.is_empty() {
         return Err("no input files provided to pipeline".into());
+    }
+    if raw_inputs.len() > MAX_PIPELINE_INPUTS {
+        return Err(format!(
+            "too many input files for pipeline ({} > {MAX_PIPELINE_INPUTS})",
+            raw_inputs.len()
+        ));
+    }
+    if pipeline.steps.len() > MAX_PIPELINE_STEPS {
+        return Err(format!(
+            "too many pipeline steps ({} > {MAX_PIPELINE_STEPS})",
+            pipeline.steps.len()
+        ));
     }
 
     let mut current_paths = Vec::with_capacity(raw_inputs.len());
@@ -338,10 +366,7 @@ pub fn execute_pipeline(
             PipelineStep::OpenWithApp { app_target } => {
                 let app = validate_app_target(app_target)?;
                 backend.open_with_app(&app, &current_paths)?;
-                notes.push(format!(
-                    "Opened {} item(s) with {app}",
-                    current_paths.len()
-                ));
+                notes.push(format!("Opened {} item(s) with {app}", current_paths.len()));
             }
         }
     }
@@ -375,7 +400,38 @@ mod tests {
         assert!(sanitize_filename_component("a\\b.txt").is_err());
         assert!(validate_app_target("/Applications/Preview.app; rm -rf /").is_err());
         assert!(validate_app_target("TextEdit && whoami").is_err());
+        assert!(validate_app_target("/tmp/evil.command").is_err());
+        assert!(validate_app_target("/tmp/evil.ps1").is_err());
+        assert!(validate_app_target("payload.bat").is_err());
         assert!(validate_app_target("Preview").is_ok());
+    }
+
+    #[test]
+    fn enforces_pipeline_input_and_step_limits() {
+        let backend = create_backend();
+        let def = PipelineDefinition {
+            id: "limit".into(),
+            name: "Limit".into(),
+            description: "".into(),
+            enabled: true,
+            built_in: false,
+            steps: vec![PipelineStep::RenamePattern {
+                pattern: "{name}.{ext}".into(),
+            }],
+        };
+        let too_many_inputs = vec!["/tmp/a.txt".to_string(); MAX_PIPELINE_INPUTS + 1];
+        assert!(execute_pipeline(&*backend, &def, &too_many_inputs).is_err());
+
+        let too_many_steps_def = PipelineDefinition {
+            steps: vec![
+                PipelineStep::RenamePattern {
+                    pattern: "{name}.{ext}".into()
+                };
+                MAX_PIPELINE_STEPS + 1
+            ],
+            ..def
+        };
+        assert!(execute_pipeline(&*backend, &too_many_steps_def, &["/tmp/a.txt".into()]).is_err());
     }
 
     #[test]

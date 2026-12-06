@@ -2,6 +2,7 @@ pub mod artwork;
 pub mod files_tray;
 pub mod hit_test;
 pub mod ics;
+pub mod logger;
 pub mod permissions;
 pub mod pipelines;
 pub mod platform;
@@ -12,6 +13,7 @@ pub mod settings;
 pub mod tray;
 pub mod types;
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -25,13 +27,11 @@ use crate::positioning::{
 };
 use crate::provider_types::{
     MediaControlCommand, MockDriverAction, PermissionDescriptor, PermissionKind, PermissionState,
-    PipelineDefinition, PipelineRunResult, ProviderEnvelope, ProviderMode, ProviderName,
-    TrayFileItem,
+    PipelineDefinition, PipelineRunResult, ProviderEnvelope, ProviderEvent, ProviderMode,
+    ProviderName, ProviderState, TrayFileItem,
 };
 use crate::providers::ProviderManager;
-use crate::types::{
-    DisplayMode, GlassCapabilities, GlassRegionConfig, IslandLayout, LogicalRect,
-};
+use crate::types::{DisplayMode, GlassCapabilities, GlassRegionConfig, IslandLayout, LogicalRect};
 
 const ISLAND_WINDOW_LABEL: &str = "island";
 const SETTINGS_WINDOW_LABEL: &str = "settings";
@@ -286,18 +286,22 @@ fn register_shortcut_inner(
     new_shortcut: &str,
 ) -> Result<String, String> {
     let trimmed = new_shortcut.trim();
-    if trimmed.is_empty() {
-        return Err("shortcut cannot be empty".into());
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+        return Err("shortcut must be 1..64 printable characters".into());
     }
     let manager = app.global_shortcut();
-    if let Ok(guard) = slot.lock() {
-        if let Some(prev) = guard.as_ref() {
-            let _ = manager.unregister(prev.as_str());
-        }
+    let previous = slot.lock().ok().and_then(|g| g.clone());
+    if let Some(ref prev) = previous {
+        let _ = manager.unregister(prev.as_str());
     }
-    manager
-        .register(trimmed)
-        .map_err(|e| format!("failed to register global shortcut \"{trimmed}\": {e}"))?;
+    if let Err(err) = manager.register(trimmed) {
+        if let Some(ref prev) = previous {
+            let _ = manager.register(prev.as_str());
+        }
+        return Err(format!(
+            "failed to register global shortcut \"{trimmed}\": {err}"
+        ));
+    }
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(trimmed.to_string());
     }
@@ -348,7 +352,8 @@ fn get_tray_files(app: AppHandle) -> Vec<TrayFileItem> {
 
 #[tauri::command]
 fn save_tray_files(app: AppHandle, items: Vec<TrayFileItem>) -> Result<(), String> {
-    settings::save_tray_files(&app, &items)
+    let validated = files_tray::validate_tray_items(items)?;
+    settings::save_tray_files(&app, &validated)
 }
 
 #[tauri::command]
@@ -406,6 +411,110 @@ fn execute_pipeline(
     paths: Vec<String>,
 ) -> Result<PipelineRunResult, String> {
     pipelines::execute_pipeline(&*state.backend, &pipeline, &paths)
+}
+
+fn format_provider_status<T: ts_rs::TS>(state: &ProviderState<T>) -> String {
+    match state {
+        ProviderState::Ready { .. } => "ready".into(),
+        ProviderState::Disabled => "disabled".into(),
+        ProviderState::Unavailable { reason, .. } => {
+            format!("unavailable ({})", logger::redact_home_path(reason))
+        }
+        ProviderState::Unsupported { reason } => {
+            format!("unsupported ({})", logger::redact_home_path(reason))
+        }
+    }
+}
+
+/// Generates a local-only, path-redacted diagnostics summary. Sends zero network traffic.
+#[tauri::command]
+async fn get_diagnostics_report(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let _ = writeln!(out, "# BNotch Diagnostics Report (Local Only)");
+    let _ = writeln!(
+        out,
+        "Privacy notice: generated locally on this machine; nothing is transmitted over the network."
+    );
+    let _ = writeln!(out, "Version: {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(
+        out,
+        "Target OS / Arch: {} / {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+
+    match state.backend.displays(&app) {
+        Ok(displays) => {
+            let _ = writeln!(out, "Displays detected: {}", displays.len());
+            for d in &displays {
+                let has_notch = d.safe_area_top > 0.0 || d.aux_top_left.is_some();
+                let _ = writeln!(
+                    out,
+                    "  - {} ({}x{} px, scale {:.2}, notch={}, primary={})",
+                    d.id, d.bounds.width, d.bounds.height, d.scale_factor, has_notch, d.is_primary
+                );
+            }
+        }
+        Err(err) => {
+            let _ = writeln!(out, "Displays error: {}", logger::redact_home_path(&err));
+        }
+    }
+
+    match state.backend.glass_capabilities(&app) {
+        Ok(caps) => {
+            let _ = writeln!(
+                out,
+                "Glass: tier={:?}, native={}, os={}, reduce_motion={}, reduce_transparency={}, increase_contrast={}",
+                caps.tier,
+                caps.native,
+                caps.os,
+                caps.reduce_motion,
+                caps.reduce_transparency,
+                caps.increase_contrast
+            );
+        }
+        Err(err) => {
+            let _ = writeln!(
+                out,
+                "Glass capabilities error: {}",
+                logger::redact_home_path(&err)
+            );
+        }
+    }
+
+    if let Ok(mgr) = state.provider_manager() {
+        let _ = writeln!(out, "Providers:");
+        for name in [
+            ProviderName::Media,
+            ProviderName::Calendar,
+            ProviderName::Power,
+            ProviderName::Notifications,
+            ProviderName::System,
+            ProviderName::Hud,
+        ] {
+            let env = mgr.snapshot_envelope(name).await;
+            let status = match &env.event {
+                ProviderEvent::Media(s) => format_provider_status(s),
+                ProviderEvent::Calendar(s) => format_provider_status(s),
+                ProviderEvent::Power(s) => format_provider_status(s),
+                ProviderEvent::Notifications(s) => format_provider_status(s),
+                ProviderEvent::System(s) => format_provider_status(s),
+                ProviderEvent::Hud(s) => format_provider_status(s),
+            };
+            let _ = writeln!(out, "  - {:?}: {}", name, status);
+        }
+    }
+
+    let logs = logger::read_recent_redacted_lines(60);
+    let _ = writeln!(out, "Recent local logs ({} line(s)):", logs.len());
+    for line in logs {
+        let _ = writeln!(out, "  {line}");
+    }
+
+    Ok(out)
 }
 
 fn sync_secondary_display_windows(
@@ -499,7 +608,22 @@ pub fn run() {
     let hit_test = HitTestController::new(initial_bounds, backend.clone());
     let shortcut_hit_test = hit_test.clone();
 
-    tauri::Builder::default()
+    if let Err(err) = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            logger::log_info(
+                "single_instance",
+                "second BNotch launch detected; surfacing active island",
+            );
+            let st = app.state::<AppState>();
+            st.hit_test.set_visible(true);
+            let _ = app.emit("island://visibility", true);
+            if let Some(settings_win) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+                let _ = settings_win.show();
+                let _ = settings_win.unminimize();
+                let _ = settings_win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -559,9 +683,22 @@ pub fn run() {
             reveal_tray_file,
             get_default_pipelines,
             execute_pipeline,
+            get_diagnostics_report,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            if let Ok(app_data_dir) = handle.path().app_data_dir() {
+                if let Err(err) = logger::init_log_dir(&app_data_dir) {
+                    eprintln!("BNotch log init failed: {err}");
+                } else {
+                    logger::log_info(
+                        "startup",
+                        &format!("BNotch v{} starting", env!("CARGO_PKG_VERSION")),
+                    );
+                }
+            }
+            settings::recover_settings_store_if_corrupt(&handle);
 
             backend.init_app_policy().map_err(std::io::Error::other)?;
 
@@ -578,7 +715,14 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
 
             let saved_shortcut = settings::load_global_shortcut(&handle);
-            let _ = register_shortcut_inner(&handle, &state.active_shortcut, &saved_shortcut);
+            if let Err(err) =
+                register_shortcut_inner(&handle, &state.active_shortcut, &saved_shortcut)
+            {
+                logger::log_warn(
+                    "shortcut",
+                    &format!("failed registering startup global shortcut: {err}"),
+                );
+            }
 
             let provider_mgr = ProviderManager::new(handle.clone(), backend.clone());
             if let Ok(mut slot) = state.providers.lock() {
@@ -622,5 +766,10 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running BNotch");
+    {
+        // Log cleanly at application exit boundary instead of panicking.
+        let msg = format!("error while running BNotch: {err}");
+        logger::log_error("tauri", &msg);
+        eprintln!("{msg}");
+    }
 }

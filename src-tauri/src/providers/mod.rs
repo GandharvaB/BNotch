@@ -276,12 +276,11 @@ impl ProviderManager {
                         .unwrap_or((0, 3));
                     let start_ms = now - (days_behind.clamp(0, 7) * 86_400_000).max(3_600_000);
                     let end_ms = now + days_ahead.clamp(1, 30) * 86_400_000;
-                    let urls = self
-                        .ics_urls
-                        .read()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    let state = providers.calendar.list_events(start_ms, end_ms, &urls).await;
+                    let urls = self.ics_urls.read().map(|g| g.clone()).unwrap_or_default();
+                    let state = providers
+                        .calendar
+                        .list_events(start_ms, end_ms, &urls)
+                        .await;
                     ProviderEvent::Calendar(state)
                 }
             }
@@ -324,7 +323,11 @@ impl ProviderManager {
         self.build_envelope(event)
     }
 
-    pub async fn set_provider_enabled(&self, name: ProviderName, enabled: bool) -> Result<ProviderEnvelope, String> {
+    pub async fn set_provider_enabled(
+        &self,
+        name: ProviderName,
+        enabled: bool,
+    ) -> Result<ProviderEnvelope, String> {
         let updated_map = {
             let mut guard = self
                 .enabled
@@ -391,17 +394,17 @@ impl ProviderManager {
     }
 
     pub async fn add_ics_url(&self, url: String) -> Result<Vec<String>, String> {
-        let trimmed = url.trim().to_string();
-        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-            return Err("ICS URL must start with https:// or http://".into());
-        }
+        let validated = crate::ics::validate_ics_url(&url)?;
         let next = {
             let mut guard = self
                 .ics_urls
                 .write()
                 .map_err(|_| "ics_urls lock poisoned".to_string())?;
-            if !guard.contains(&trimmed) {
-                guard.push(trimmed);
+            if guard.len() >= 32 {
+                return Err("maximum of 32 ICS calendars reached".into());
+            }
+            if !guard.contains(&validated) {
+                guard.push(validated);
             }
             guard.clone()
         };
@@ -426,7 +429,11 @@ impl ProviderManager {
         Ok(next)
     }
 
-    pub async fn set_calendar_range(&self, days_behind: i64, days_ahead: i64) -> Result<(), String> {
+    pub async fn set_calendar_range(
+        &self,
+        days_behind: i64,
+        days_ahead: i64,
+    ) -> Result<(), String> {
         let clamped = (days_behind.clamp(0, 7), days_ahead.clamp(1, 30));
         if let Ok(mut guard) = self.calendar_range_days.write() {
             *guard = clamped;
@@ -450,8 +457,7 @@ impl ProviderManager {
     pub async fn dispatch_mock_action(&self, action: MockDriverAction) -> Result<(), String> {
         let cal_snap = self.mock_bundle.apply_action(action)?;
         if let Some(cal) = cal_snap {
-            if self.active_mode() == ProviderMode::Mock && self.is_enabled(ProviderName::Calendar)
-            {
+            if self.active_mode() == ProviderMode::Mock && self.is_enabled(ProviderName::Calendar) {
                 self.emit_event(ProviderEvent::Calendar(ProviderState::Ready { data: cal }));
             }
         }
