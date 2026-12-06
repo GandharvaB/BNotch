@@ -95,4 +95,25 @@ describe("App, IslandContainer & Liquid Glass", () => {
     const ring = rimRingClipPath(100, 8, 320, 74, 22, 1.5);
     expect(ring.startsWith('path(evenodd, "M ')).toBe(true);
   });
+
+  it("exposes region landmark, aria-live announcer, and high-contrast attribute", async () => {
+    useGlassStore.getState().setA11yOverride({ increaseContrast: true });
+
+    await act(async () => {
+      root.render(<App />);
+    });
+
+    const glassRoot = container.querySelector(".bnotch-glass-root");
+    const pill = container.querySelector('[data-testid="bnotch-pill"]');
+    const announcer = container.querySelector('[data-testid="bnotch-live-announcer"]');
+    expect(glassRoot?.getAttribute("data-high-contrast")).toBe("true");
+    expect(pill?.getAttribute("role")).toBe("region");
+    expect(pill?.getAttribute("aria-label")).toBe("BNotch Dynamic Island");
+    expect(announcer?.getAttribute("aria-live")).toBe("polite");
+
+    await act(async () => {
+      pill?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(announcer?.textContent).toContain("BNotch expanded");
+  });
 });

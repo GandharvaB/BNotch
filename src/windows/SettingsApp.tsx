@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { check as checkForUpdate, type Update } from "@tauri-apps/plugin-updater";
 import { IslandContainer } from "../components/IslandContainer";
 import { islandRegistry, useEngineStore } from "../engine/engineStore";
 import type { WidgetSettingField } from "../engine/registry";
@@ -80,6 +82,11 @@ export function SettingsApp() {
   const [importDraft, setImportDraft] = useState("");
   const [shortcutDraft, setShortcutDraft] = useState<string | null>(null);
   const [previewWallpaper, setPreviewWallpaper] = useState<"aurora" | "sunset" | "light">("aurora");
+  const [diagnosticsText, setDiagnosticsText] = useState<string | null>(null);
+  const [diagnosticsMessage, setDiagnosticsMessage] = useState<string | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const tabRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
 
@@ -161,6 +168,77 @@ export function SettingsApp() {
     useNotesTodosStore.getState().resetAll();
     useFilesStore.getState().resetMockTray();
     setStatusMessage("All settings reset to v2 defaults.");
+  };
+
+  const handleCopyDiagnostics = async () => {
+    setDiagnosticsMessage(null);
+    let report = "";
+    if (isTauriRuntime()) {
+      try {
+        report = await invoke<string>("get_diagnostics_report");
+      } catch (err) {
+        report = `BNotch Diagnostics Error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else {
+      report = [
+        "# BNotch Diagnostics Report (Local Only)",
+        "Privacy notice: generated locally on this device; zero network traffic sent.",
+        "Version: 0.1.0",
+        `Glass Tier: ${capabilities.tier} (${capabilities.os})`,
+        `ReduceMotion=${effectiveA11y.reduceMotion} ReduceTransparency=${effectiveA11y.reduceTransparency} IncreaseContrast=${effectiveA11y.increaseContrast}`,
+      ].join("\n");
+    }
+
+    setDiagnosticsText(report);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+        setDiagnosticsMessage("Copied local diagnostics to clipboard (no network traffic sent).");
+      } else {
+        setDiagnosticsMessage("Generated local diagnostics below (clipboard API unavailable).");
+      }
+    } catch {
+      setDiagnosticsMessage("Generated local diagnostics below (clipboard permission denied).");
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    setUpdateStatus(null);
+    if (!isTauriRuntime()) {
+      setUpdateStatus("Signed update checks require the desktop BNotch application.");
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const upd = await checkForUpdate();
+      if (upd) {
+        setAvailableUpdate(upd);
+        setUpdateStatus(`Update v${upd.version} available (current v${upd.currentVersion}).`);
+      } else {
+        setAvailableUpdate(null);
+        setUpdateStatus("BNotch 0.1.0 is up to date.");
+      }
+    } catch (err) {
+      setUpdateStatus(
+        `Update check unavailable (${err instanceof Error ? err.message : "offline or unsigned release"}).`,
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatus(`Downloading and verifying update v${availableUpdate.version}...`);
+    try {
+      await availableUpdate.downloadAndInstall();
+      setUpdateStatus("Update installed. Relaunch BNotch if not automatically restarted.");
+    } catch (err) {
+      setUpdateStatus(`Update install failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   const updatePipeline = (nextList: PipelineDefinition[]) => {
@@ -1348,6 +1426,52 @@ export function SettingsApp() {
               Built with Tauri v2, React, Zustand, Motion, and i18next. Original open-source
               architecture designed for macOS and Windows.
             </p>
+            <div className="settings-btn-row">
+              <button
+                type="button"
+                className="settings-btn settings-btn--primary"
+                disabled={checkingUpdate}
+                onClick={() => void handleCheckForUpdates()}
+              >
+                {checkingUpdate ? "Checking..." : "Check for Updates"}
+              </button>
+              {availableUpdate ? (
+                <button
+                  type="button"
+                  className="settings-btn settings-btn--primary"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleInstallUpdate()}
+                >
+                  Install v{availableUpdate.version}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={() => void handleCopyDiagnostics()}
+              >
+                Copy Diagnostics
+              </button>
+            </div>
+            {updateStatus ? (
+              <p className="settings-status-msg" role="status">
+                {updateStatus}
+              </p>
+            ) : null}
+            {diagnosticsMessage ? (
+              <p className="settings-status-msg" role="status">
+                {diagnosticsMessage}
+              </p>
+            ) : null}
+            {diagnosticsText ? (
+              <textarea
+                aria-label="Local diagnostics output"
+                readOnly
+                rows={7}
+                className="settings-textarea"
+                value={diagnosticsText}
+              />
+            ) : null}
           </div>
         </section>
       </main>

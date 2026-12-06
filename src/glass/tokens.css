@@ -28,12 +28,29 @@
 }
 
 [data-glass-theme="light"] {
-  --bnotch-text-primary: rgba(15, 23, 42, 0.94);
-  --bnotch-text-muted: rgba(30, 41, 59, 0.72);
-  --bnotch-chip-bg: rgba(15, 23, 42, 0.08);
-  --bnotch-chip-border: rgba(15, 23, 42, 0.18);
+  --bnotch-text-primary: rgba(15, 23, 42, 0.96);
+  --bnotch-text-muted: rgba(30, 41, 59, 0.84);
+  --bnotch-chip-bg: rgba(15, 23, 42, 0.1);
+  --bnotch-chip-border: rgba(15, 23, 42, 0.24);
+  --bnotch-glass-tint: rgba(240, 245, 255, 0.72);
   --bnotch-glass-solid-fallback: #e8eef8;
   --bnotch-accent: #0f766e;
+}
+
+[data-high-contrast="true"] {
+  --bnotch-text-primary: #ffffff;
+  --bnotch-text-muted: #e2e8f0;
+  --bnotch-chip-bg: rgba(255, 255, 255, 0.18);
+  --bnotch-chip-border: rgba(255, 255, 255, 0.72);
+  --bnotch-glass-rim-opacity: 0.94;
+}
+
+[data-glass-theme="light"][data-high-contrast="true"] {
+  --bnotch-text-primary: #020617;
+  --bnotch-text-muted: #1e293b;
+  --bnotch-chip-bg: rgba(15, 23, 42, 0.14);
+  --bnotch-chip-border: rgba(15, 23, 42, 0.72);
+  --bnotch-glass-rim-opacity: 0.94;
 }
 
 @media (prefers-reduced-transparency: reduce) {

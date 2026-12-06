@@ -34,11 +34,26 @@
 }
 
 .bnotch-glass-backdrop--fallback {
-  background: rgba(16, 20, 29, 0.72);
+  background: rgba(14, 18, 28, 0.8);
 }
 
 .bnotch-glass-backdrop--fallback-light {
-  background: rgba(240, 245, 255, 0.78);
+  background: rgba(241, 245, 252, 0.86);
+}
+
+[data-high-contrast="true"] .bnotch-glass-backdrop--fallback,
+[data-high-contrast="true"] .bnotch-glass-backdrop--native {
+  background: rgba(10, 14, 22, 0.9);
+}
+
+[data-glass-theme="light"][data-high-contrast="true"] .bnotch-glass-backdrop--fallback-light,
+[data-glass-theme="light"][data-high-contrast="true"] .bnotch-glass-backdrop--native {
+  background: rgba(246, 249, 255, 0.92);
+}
+
+.bnotch-glass-contrast-scrim {
+  z-index: 4;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(241, 245, 249, 0.36) 100%);
 }
 
 .bnotch-glass-backdrop--reduce-transparency-dark {
@@ -85,4 +100,10 @@
   inset: 0;
   z-index: 6;
   pointer-events: auto;
+}
+
+.bnotch-glass-shell:focus-visible,
+.bnotch-glass-content :is(button, input, select, textarea, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--bnotch-accent);
+  outline-offset: 2px;
 }

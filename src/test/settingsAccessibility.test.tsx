@@ -74,6 +74,25 @@ describe("Settings Window & Axe Accessibility", () => {
       tabs[5].dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(container.querySelector('[data-testid="settings-glass-preview"]')).not.toBeNull();
+
+    // About tab exposes local diagnostics and update check controls
+    await act(async () => {
+      tabs[6].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const buttons = Array.from(container.querySelectorAll("button"));
+    const updateBtn = buttons.find((b) => b.textContent?.includes("Check for Updates"));
+    const diagBtn = buttons.find((b) => b.textContent?.includes("Copy Diagnostics"));
+    expect(updateBtn).toBeDefined();
+    expect(diagBtn).toBeDefined();
+
+    await act(async () => {
+      diagBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const diagField = container.querySelector('textarea[aria-label="Local diagnostics output"]');
+    expect(diagField).not.toBeNull();
+    expect(diagField?.textContent ?? (diagField as HTMLTextAreaElement | null)?.value).toContain(
+      "BNotch Diagnostics Report (Local Only)",
+    );
   });
 
   it("passes axe-core automated accessibility audit with zero violations", async () => {

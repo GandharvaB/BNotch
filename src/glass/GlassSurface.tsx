@@ -1,4 +1,10 @@
-import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import type {
+  CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  RefObject,
+} from "react";
 import { motion, type MotionValue } from "motion/react";
 import { REFRACTION_FILTER_ID, SvgRefractionFilter } from "./SvgRefraction";
 import { useEffectiveAccessibility, useGlassStore } from "./glassStore";
@@ -22,6 +28,9 @@ export interface GlassSurfaceProps {
   onPointerUp?: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onClick?: () => void;
   onWheel?: (e: React.WheelEvent<HTMLDivElement>) => void;
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
+  tabIndex?: number;
+  ariaLabel?: string;
   dataState: string;
   dataHovered: string;
 }
@@ -43,6 +52,9 @@ export function GlassSurface({
   onPointerUp,
   onClick,
   onWheel,
+  onKeyDown,
+  tabIndex,
+  ariaLabel = "BNotch Dynamic Island",
   dataState,
   dataHovered,
 }: GlassSurfaceProps) {
@@ -78,13 +90,16 @@ export function GlassSurface({
   })();
 
   // Keep frost lighter when native macOS/Windows glass sits behind the webview.
-  const effectiveTintOpacity = !showGlassLayers
+  const baseTintOpacity = !showGlassLayers
     ? 0
     : a11y.reduceTransparency
       ? 0.96
       : nativeGlassActive
         ? Math.min(tokens.tintOpacity * 0.35, 0.28)
         : tokens.tintOpacity;
+
+  const effectiveTintOpacity =
+    showGlassLayers && a11y.increaseContrast ? Math.max(baseTintOpacity, 0.84) : baseTintOpacity;
 
   const frostBackdropFilter =
     !showGlassLayers || a11y.reduceTransparency || nativeGlassActive
@@ -98,12 +113,19 @@ export function GlassSurface({
   const rimOpacity = !showGlassLayers ? 0.08 : a11y.increaseContrast ? 0.92 : tokens.rimOpacity;
 
   return (
-    <div className="bnotch-glass-root" data-glass-theme={tokens.theme}>
+    <div
+      className="bnotch-glass-root"
+      data-glass-theme={tokens.theme}
+      data-high-contrast={a11y.increaseContrast ? "true" : "false"}
+    >
       <SvgRefractionFilter strength={tokens.refractionStrength} enabled={useRefraction} />
 
       <motion.div
         ref={shellRef}
         className="bnotch-glass-shell"
+        role="region"
+        aria-label={ariaLabel}
+        tabIndex={tabIndex}
         data-testid="bnotch-pill"
         data-state={dataState}
         data-hovered={dataHovered}
@@ -120,6 +142,7 @@ export function GlassSurface({
         onPointerUp={onPointerUp}
         onClick={onClick}
         onWheel={onWheel}
+        onKeyDown={onKeyDown}
       >
         {/* 1. Backdrop */}
         <div className={backdropClass} data-testid="glass-layer-backdrop" />
@@ -148,6 +171,11 @@ export function GlassSurface({
               WebkitBackdropFilter: frostBackdropFilter,
             }}
           />
+        ) : null}
+
+        {/* 3.5 Light-Wallpaper Contrast Scrim */}
+        {showGlassLayers && isLight && !a11y.reduceTransparency ? (
+          <div className="bnotch-glass-layer bnotch-glass-contrast-scrim" />
         ) : null}
 
         {/* 4. Inner Shadow */}

@@ -26,4 +26,15 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          "motion-vendor": ["motion", "motion/react"],
+          "i18n-vendor": ["i18next", "react-i18next"],
+        },
+      },
+    },
+  },
 });

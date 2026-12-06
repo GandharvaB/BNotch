@@ -13,6 +13,7 @@ import { GlassSurface } from "../glass/GlassSurface";
 import { insetClipPath, rimRingClipPath } from "../glass/clipPaths";
 import { useEffectiveAccessibility, useGlassStore } from "../glass/glassStore";
 import { reportHitRect, setKeyboardFocusAllowed, setNativeGlassRegion } from "../lib/tauriBridge";
+import { useProviderStore } from "../providers/providerStore";
 import { useFilesStore } from "../store/filesStore";
 import type { IslandLayout, LogicalRect } from "../types/island";
 import type { IslandViewState } from "../engine/stateMachine";
@@ -104,6 +105,8 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
   const externalDragActive = useFilesStore((s) => s.externalDragActive);
   const dropOverlayManualOpen = useFilesStore((s) => s.dropOverlayManualOpen);
   const setDropOverlayManualOpen = useFilesStore((s) => s.setDropOverlayManualOpen);
+  const mediaState = useProviderStore((s) => s.states.media);
+  const calendarState = useProviderStore((s) => s.states.calendar);
 
   const dropModeActive = externalDragActive || dropOverlayManualOpen;
   const view: IslandViewState = useMemo(
@@ -295,6 +298,35 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
         ? `peek:${view.activityId ?? "default"}`
         : view.kind;
 
+  const liveAnnouncement = (() => {
+    if (dropModeActive) return "BNotch drop area active. Drop files to run pipelines.";
+    if (view.kind === "idle") return "";
+    const parts: string[] = [];
+    if (view.kind === "expanded") parts.push("BNotch expanded");
+    else if (view.kind === "compact") parts.push("BNotch compact activity");
+    else if (view.kind === "peek") parts.push("BNotch peek preview");
+
+    if (mediaState.kind === "ready" && mediaState.data.title) {
+      parts.push(
+        `${mediaState.data.is_playing ? "Playing" : "Paused"}: ${mediaState.data.title}${mediaState.data.artist ? ` by ${mediaState.data.artist}` : ""}`,
+      );
+    }
+    if (calendarState.kind === "ready") {
+      const soonEvent = calendarState.data.events.find((e) => e.is_live || e.starts_soon);
+      if (soonEvent) {
+        parts.push(
+          soonEvent.is_live
+            ? `In progress: ${soonEvent.title}`
+            : `Upcoming event: ${soonEvent.title}`,
+        );
+      }
+    }
+    return parts.join(". ");
+  })();
+
+  const regionLabel =
+    view.kind === "idle" ? "BNotch Dynamic Island" : liveAnnouncement || "BNotch Dynamic Island";
+
   return (
     <GlassSurface
       shellRef={shellRef}
@@ -304,9 +336,33 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
       rimClipPath={rimClipPath}
       specularBackground={specularBackground}
       scaleTransform={scaleTransform}
+      ariaLabel={regionLabel}
+      tabIndex={previewMode ? -1 : 0}
       dataState={view.kind}
       dataHovered={machine.hovered ? "true" : "false"}
       contentStyle={{}}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          if (dropOverlayManualOpen) {
+            setDropOverlayManualOpen(false);
+          } else if (machine.view.kind === "expanded") {
+            dispatch({ type: "typingLock", locked: false });
+            dispatch({ type: "swipeUp" });
+            if (!previewMode) {
+              void setKeyboardFocusAllowed(false);
+            }
+          }
+          return;
+        }
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          if (machine.view.kind === "expanded") {
+            dispatch({ type: "swipeUp" });
+          } else {
+            dispatch({ type: "click" });
+          }
+        }
+      }}
       onPointerEnter={() => dispatch({ type: "hover" })}
       onPointerLeave={() => {
         recognizerRef.current.reset();
@@ -377,19 +433,6 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
           width: `${targetBox.width}px`,
           height: `${targetBox.height}px`,
         }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            if (dropOverlayManualOpen) {
-              setDropOverlayManualOpen(false);
-            } else if (machine.view.kind === "expanded") {
-              dispatch({ type: "typingLock", locked: false });
-              dispatch({ type: "swipeUp" });
-              if (!previewMode) {
-                void setKeyboardFocusAllowed(false);
-              }
-            }
-          }
-        }}
       >
         <AnimatePresence initial={false}>
           <motion.div
@@ -422,6 +465,15 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
             )}
           </motion.div>
         </AnimatePresence>
+        <div
+          className="bnotch-sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="bnotch-live-announcer"
+        >
+          {liveAnnouncement}
+        </div>
       </div>
     </GlassSurface>
   );
