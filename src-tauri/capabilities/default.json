@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the BNotch island window",
-  "windows": ["island"],
+  "description": "Default capabilities for BNotch island, multi-display, and settings windows",
+  "windows": ["island", "island-display-*", "settings"],
   "permissions": [
     "core:default",
     "store:default",
+    "dialog:default",
     "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled"
