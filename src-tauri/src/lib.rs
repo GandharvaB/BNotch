@@ -1,7 +1,9 @@
 pub mod artwork;
+pub mod files_tray;
 pub mod hit_test;
 pub mod ics;
 pub mod permissions;
+pub mod pipelines;
 pub mod platform;
 pub mod positioning;
 pub mod provider_types;
@@ -10,16 +12,21 @@ pub mod settings;
 pub mod tray;
 pub mod types;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::hit_test::HitTestController;
 use crate::platform::{create_backend, PlatformBackend};
-use crate::positioning::{compute_island_layout, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::positioning::{
+    compute_all_island_layouts, compute_island_layout_with_cursor, WINDOW_HEIGHT, WINDOW_WIDTH,
+};
 use crate::provider_types::{
     MediaControlCommand, MockDriverAction, PermissionDescriptor, PermissionKind, PermissionState,
-    ProviderEnvelope, ProviderMode, ProviderName,
+    PipelineDefinition, PipelineRunResult, ProviderEnvelope, ProviderMode, ProviderName,
+    TrayFileItem,
 };
 use crate::providers::ProviderManager;
 use crate::types::{
@@ -27,12 +34,14 @@ use crate::types::{
 };
 
 const ISLAND_WINDOW_LABEL: &str = "island";
+const SETTINGS_WINDOW_LABEL: &str = "settings";
 
 struct AppState {
     backend: Arc<dyn PlatformBackend>,
     hit_test: Arc<HitTestController>,
     layout: Mutex<Option<IslandLayout>>,
     providers: Mutex<Option<Arc<ProviderManager>>>,
+    active_shortcut: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -200,6 +209,260 @@ async fn mock_dispatch_action(
     mgr.dispatch_mock_action(action).await
 }
 
+pub(crate) fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+        let _ = win.show();
+        let _ = win.unminimize();
+        win.set_focus()
+            .map_err(|e| format!("failed focusing settings window: {e}"))?;
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        SETTINGS_WINDOW_LABEL,
+        WebviewUrl::App("index.html?window=settings".into()),
+    )
+    .title("BNotch Settings")
+    .inner_size(880.0, 620.0)
+    .min_inner_size(680.0, 500.0)
+    .decorations(true)
+    .transparent(false)
+    .resizable(true)
+    .center()
+    .visible(true)
+    .build()
+    .map_err(|e| format!("failed to build settings window: {e}"))?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    open_settings_window_inner(&app)
+}
+
+#[tauri::command]
+fn get_v2_settings(app: AppHandle) -> Option<serde_json::Value> {
+    settings::load_settings_v2_blob(&app)
+}
+
+#[tauri::command]
+fn save_v2_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings_blob: serde_json::Value,
+) -> Result<(), String> {
+    settings::save_settings_v2_blob(&app, settings_blob.clone())?;
+    if let Some(disp_str) = settings_blob
+        .get("general")
+        .and_then(|g| g.get("display"))
+        .and_then(|d| d.as_str())
+    {
+        let mode = match disp_str {
+            "active" => DisplayMode::Active,
+            "all" => DisplayMode::All,
+            _ => DisplayMode::Primary,
+        };
+        let _ = settings::save_display_mode(&app, mode);
+        let _ = reposition_island(&app, &state.backend, &state.hit_test, &state.layout);
+    }
+    let _ = app.emit("bnotch://settings-updated", settings_blob);
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_v2_settings(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    settings::save_settings_v2_blob(&app, serde_json::Value::Null)?;
+    let _ = settings::save_display_mode(&app, DisplayMode::Primary);
+    let _ = reposition_island(&app, &state.backend, &state.hit_test, &state.layout);
+    let _ = app.emit("bnotch://settings-updated", serde_json::Value::Null);
+    Ok(())
+}
+
+fn register_shortcut_inner(
+    app: &AppHandle,
+    slot: &Mutex<Option<String>>,
+    new_shortcut: &str,
+) -> Result<String, String> {
+    let trimmed = new_shortcut.trim();
+    if trimmed.is_empty() {
+        return Err("shortcut cannot be empty".into());
+    }
+    let manager = app.global_shortcut();
+    if let Ok(guard) = slot.lock() {
+        if let Some(prev) = guard.as_ref() {
+            let _ = manager.unregister(prev.as_str());
+        }
+    }
+    manager
+        .register(trimmed)
+        .map_err(|e| format!("failed to register global shortcut \"{trimmed}\": {e}"))?;
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(trimmed.to_string());
+    }
+    settings::save_global_shortcut(app, trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+fn get_global_shortcut(app: AppHandle) -> String {
+    settings::load_global_shortcut(&app)
+}
+
+#[tauri::command]
+fn set_global_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<String, String> {
+    register_shortcut_inner(&app, &state.active_shortcut, &shortcut)
+}
+
+#[tauri::command]
+fn set_keyboard_focus_allowed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    allowed: bool,
+) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(ISLAND_WINDOW_LABEL) else {
+        return Ok(());
+    };
+    state.backend.set_keyboard_focus_allowed(&window, allowed)
+}
+
+#[tauri::command]
+async fn set_calendar_window_range(
+    state: State<'_, AppState>,
+    days_behind: i64,
+    days_ahead: i64,
+) -> Result<(), String> {
+    let mgr = state.provider_manager()?;
+    mgr.set_calendar_range(days_behind, days_ahead).await
+}
+
+#[tauri::command]
+fn get_tray_files(app: AppHandle) -> Vec<TrayFileItem> {
+    settings::load_tray_files(&app)
+}
+
+#[tauri::command]
+fn save_tray_files(app: AppHandle, items: Vec<TrayFileItem>) -> Result<(), String> {
+    settings::save_tray_files(&app, &items)
+}
+
+#[tauri::command]
+fn ingest_dropped_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    copy_into_tray: bool,
+) -> Result<Vec<TrayFileItem>, String> {
+    files_tray::ingest_dropped_paths(&app, &*state.backend, &paths, copy_into_tray)
+}
+
+#[tauri::command]
+fn refresh_tray_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<TrayFileItem>,
+) -> Result<Vec<TrayFileItem>, String> {
+    let refreshed = files_tray::refresh_tray_items(&*state.backend, items);
+    settings::save_tray_files(&app, &refreshed)?;
+    Ok(refreshed)
+}
+
+#[tauri::command]
+fn start_file_drag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(ISLAND_WINDOW_LABEL) else {
+        return Err("island window unavailable".into());
+    };
+    let mut validated = Vec::with_capacity(paths.len());
+    for p in paths {
+        validated.push(files_tray::sanitize_raw_path(&p)?);
+    }
+    state.backend.start_native_file_drag(&window, &validated)
+}
+
+#[tauri::command]
+fn reveal_tray_file(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let clean: PathBuf = files_tray::sanitize_raw_path(&path)?;
+    state.backend.reveal_in_file_manager(&clean)
+}
+
+#[tauri::command]
+fn get_default_pipelines() -> Vec<PipelineDefinition> {
+    pipelines::default_built_in_pipelines()
+}
+
+#[tauri::command]
+fn execute_pipeline(
+    state: State<'_, AppState>,
+    pipeline: PipelineDefinition,
+    paths: Vec<String>,
+) -> Result<PipelineRunResult, String> {
+    pipelines::execute_pipeline(&*state.backend, &pipeline, &paths)
+}
+
+fn sync_secondary_display_windows(
+    app: &AppHandle,
+    backend: &Arc<dyn PlatformBackend>,
+    layouts: &[IslandLayout],
+    mode: DisplayMode,
+) {
+    let secondary_count = if mode == DisplayMode::All && layouts.len() > 1 {
+        layouts.len() - 1
+    } else {
+        0
+    };
+
+    for idx in 1..=8 {
+        let label = format!("island-display-{idx}");
+        let sec_opt = if idx <= secondary_count {
+            layouts.get(idx)
+        } else {
+            None
+        };
+        let Some(sec_layout) = sec_opt else {
+            if let Some(existing) = app.get_webview_window(&label) {
+                let _ = existing.close();
+            }
+            continue;
+        };
+        let win = if let Some(existing) = app.get_webview_window(&label) {
+            existing
+        } else {
+            let url = format!("index.html?displayId={}", sec_layout.display_id);
+            match WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                .title("BNotch")
+                .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+                .resizable(false)
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .shadow(false)
+                .skip_taskbar(true)
+                .visible(true)
+                .build()
+            {
+                Ok(created) => {
+                    let _ = backend.configure_island_window(&created);
+                    let _ = created.set_ignore_cursor_events(true);
+                    let _ = backend.reapply_styles_after_cursor_toggle(&created);
+                    created
+                }
+                Err(_) => continue,
+            }
+        };
+        let _ = backend.set_window_frame(&win, sec_layout.window_bounds);
+        let _ = win.emit("island://layout", sec_layout);
+    }
+}
+
 fn reposition_island(
     app: &AppHandle,
     backend: &Arc<dyn PlatformBackend>,
@@ -208,7 +471,8 @@ fn reposition_island(
 ) -> Result<Option<IslandLayout>, String> {
     let displays = backend.displays(app)?;
     let mode = settings::load_display_mode(app);
-    let Some(layout) = compute_island_layout(&displays, mode) else {
+    let cursor = backend.cursor_position();
+    let Some(layout) = compute_island_layout_with_cursor(&displays, mode, cursor) else {
         return Ok(None);
     };
 
@@ -221,6 +485,10 @@ fn reposition_island(
         *guard = Some(layout.clone());
     }
     let _ = app.emit("island://layout", &layout);
+
+    let all_layouts = compute_all_island_layouts(&displays);
+    sync_secondary_display_windows(app, backend, &all_layouts, mode);
+
     Ok(Some(layout))
 }
 
@@ -229,15 +497,31 @@ pub fn run() {
     let backend = create_backend();
     let initial_bounds = LogicalRect::new(0.0, 0.0, WINDOW_WIDTH, WINDOW_HEIGHT);
     let hit_test = HitTestController::new(initial_bounds, backend.clone());
+    let shortcut_hit_test = hit_test.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        if !shortcut_hit_test.is_visible() {
+                            shortcut_hit_test.set_visible(true);
+                            let _ = app.emit("island://visibility", true);
+                        }
+                        let _ = app.emit("island://toggle-hotkey", ());
+                    }
+                })
+                .build(),
+        )
         .manage(AppState {
             backend: backend.clone(),
             hit_test: hit_test.clone(),
             layout: Mutex::new(None),
             providers: Mutex::new(None),
+            active_shortcut: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             set_hit_rect,
@@ -259,6 +543,22 @@ pub fn run() {
             set_onboarding_completed,
             set_provider_mode,
             mock_dispatch_action,
+            open_settings_window,
+            get_v2_settings,
+            save_v2_settings,
+            reset_v2_settings,
+            get_global_shortcut,
+            set_global_shortcut,
+            set_keyboard_focus_allowed,
+            set_calendar_window_range,
+            get_tray_files,
+            save_tray_files,
+            ingest_dropped_paths,
+            refresh_tray_files,
+            start_file_drag,
+            reveal_tray_file,
+            get_default_pipelines,
+            execute_pipeline,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -276,6 +576,9 @@ pub fn run() {
             let state = app.state::<AppState>();
             reposition_island(&handle, &state.backend, &state.hit_test, &state.layout)
                 .map_err(std::io::Error::other)?;
+
+            let saved_shortcut = settings::load_global_shortcut(&handle);
+            let _ = register_shortcut_inner(&handle, &state.active_shortcut, &saved_shortcut);
 
             let provider_mgr = ProviderManager::new(handle.clone(), backend.clone());
             if let Ok(mut slot) = state.providers.lock() {

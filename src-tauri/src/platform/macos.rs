@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -16,12 +16,14 @@ use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
-use objc2::{msg_send, sel, MainThreadMarker};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, ProtocolObject, Sel};
+use objc2::{msg_send, sel, AnyThread, ClassType, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy,
-    NSApplicationDidChangeScreenParametersNotification, NSColor, NSEvent, NSEventMask,
-    NSMainMenuWindowLevel, NSRunningApplication, NSScreen, NSView, NSWindow,
+    NSApplicationDidChangeScreenParametersNotification, NSBitmapImageFileType, NSBitmapImageRep,
+    NSColor, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSource, NSEvent,
+    NSEventMask, NSMainMenuWindowLevel, NSPasteboard, NSPasteboardNameDrag,
+    NSPasteboardWriting, NSRunningApplication, NSScreen, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
     NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
@@ -29,8 +31,8 @@ use objc2_app_kit::{
 };
 use objc2_event_kit::{EKAuthorizationStatus, EKEntityType, EKEventStore};
 use objc2_foundation::{
-    NSDate, NSError, NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize,
-    NSString,
+    NSArray, NSData, NSDate, NSDictionary, NSError, NSNotification, NSNotificationCenter, NSNumber,
+    NSObject, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLVolumeIsLocalKey,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -320,9 +322,11 @@ fn ensure_or_update_glass_view(
     Ok(())
 }
 
+static ALLOW_KEY_FOCUS: AtomicBool = AtomicBool::new(false);
+
 /// Registers (once) a zero-ivar runtime subclass of Tauri's `NSWindow` class that
-/// rejects key/main window status so clicks inside the island never steal focus
-/// from the frontmost application.
+/// rejects key/main window status unless `ALLOW_KEY_FOCUS` is explicitly enabled
+/// for text entry or keyboard navigation.
 fn ensure_non_activating_subclass(base_class: &AnyClass) -> &'static AnyClass {
     static SUBCLASS: OnceLock<&'static AnyClass> = OnceLock::new();
     SUBCLASS.get_or_init(|| {
@@ -333,14 +337,19 @@ fn ensure_non_activating_subclass(base_class: &AnyClass) -> &'static AnyClass {
         let mut builder = ClassBuilder::new(name, base_class)
             .expect("failed to register BNotchNonActivatingWindow subclass");
 
+        extern "C" fn allow_key(_this: NonNull<AnyObject>, _cmd: Sel) -> Bool {
+            Bool::new(ALLOW_KEY_FOCUS.load(Ordering::SeqCst))
+        }
+
         extern "C" fn return_no(_this: NonNull<AnyObject>, _cmd: Sel) -> Bool {
             Bool::NO
         }
 
-        let imp: extern "C" fn(NonNull<AnyObject>, Sel) -> Bool = return_no;
+        let key_imp: extern "C" fn(NonNull<AnyObject>, Sel) -> Bool = allow_key;
+        let main_imp: extern "C" fn(NonNull<AnyObject>, Sel) -> Bool = return_no;
         unsafe {
-            builder.add_method(sel!(canBecomeKeyWindow), imp);
-            builder.add_method(sel!(canBecomeMainWindow), imp);
+            builder.add_method(sel!(canBecomeKeyWindow), key_imp);
+            builder.add_method(sel!(canBecomeMainWindow), main_imp);
         }
 
         builder.register()
@@ -648,6 +657,215 @@ impl PlatformBackend for MacosBackend {
             hud: Arc::new(MacosHudProvider),
         }
     }
+
+    fn set_keyboard_focus_allowed(
+        &self,
+        window: &WebviewWindow,
+        allowed: bool,
+    ) -> Result<(), String> {
+        ALLOW_KEY_FOCUS.store(allowed, Ordering::SeqCst);
+        let win = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if let Ok(ns_ptr) = win.ns_window() {
+                    if let Some(ptr) = NonNull::new(ns_ptr.cast::<NSWindow>()) {
+                        unsafe {
+                            let ns_window = ptr.as_ref();
+                            if allowed {
+                                ns_window.makeKeyWindow();
+                                ns_window.orderFrontRegardless();
+                            } else {
+                                let _ = ns_window.makeFirstResponder(None);
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("run_on_main_thread failed: {e}"))?;
+        Ok(())
+    }
+
+    fn is_external_drag_near_top(&self, window_bounds: LogicalRect) -> bool {
+        let buttons = NSEvent::pressedMouseButtons();
+        if (buttons & 1) == 0 {
+            return false;
+        }
+        let Some(cursor) = self.cursor_position() else {
+            return false;
+        };
+        if !window_bounds.contains(cursor) || cursor.y > window_bounds.y + 150.0 {
+            return false;
+        }
+        let pasteboard = unsafe { NSPasteboard::pasteboardWithName(NSPasteboardNameDrag) };
+        pasteboard
+            .pasteboardItems()
+            .is_some_and(|items| !items.is_empty())
+    }
+
+    fn is_network_volume(&self, path: &Path) -> bool {
+        let path_str = path.to_string_lossy();
+        let ns_path = NSString::from_str(&path_str);
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let mut out_val: Option<Retained<AnyObject>> = None;
+        let ok = unsafe {
+            url.getResourceValue_forKey_error(&mut out_val, NSURLVolumeIsLocalKey)
+                .is_ok()
+        };
+        if ok {
+            if let Some(obj) = out_val {
+                if let Ok(num) = obj.downcast::<NSNumber>() {
+                    return !num.boolValue();
+                }
+            }
+        }
+        path_str.starts_with("/Network/")
+    }
+
+    fn file_thumbnail_or_icon_data_url(&self, path: &Path) -> Option<String> {
+        let path_str = path.to_string_lossy();
+        let ns_path = NSString::from_str(&path_str);
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&ns_path);
+        icon.setSize(NSSize::new(48.0, 48.0));
+        let tiff: Retained<NSData> = icon.TIFFRepresentation()?;
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+        let empty_props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        let png = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
+        }?;
+        let bytes = png.to_vec();
+        Some(format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(&bytes)
+        ))
+    }
+
+    fn start_native_file_drag(
+        &self,
+        window: &WebviewWindow,
+        paths: &[PathBuf],
+    ) -> Result<(), String> {
+        if paths.is_empty() {
+            return Err("no file paths specified for drag".into());
+        }
+        let owned_paths: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let win = window.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let res = start_macos_drag_on_main(&win, &owned_paths);
+                let _ = tx.send(res);
+            })
+            .map_err(|e| format!("failed scheduling native drag on main thread: {e}"))?;
+        rx.recv()
+            .map_err(|e| format!("native drag reply dropped: {e}"))?
+    }
+
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), String> {
+        std::process::Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("failed to reveal file in Finder: {e}"))?;
+        Ok(())
+    }
+
+    fn open_with_app(&self, app_target: &str, paths: &[PathBuf]) -> Result<(), String> {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.arg("-a").arg(app_target);
+        for p in paths {
+            cmd.arg(p);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("failed to open files with {app_target}: {e}"))?;
+        Ok(())
+    }
+}
+
+fn ensure_drag_source_class() -> &'static AnyClass {
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let name = c"BNotchDragSource";
+        if let Some(existing) = AnyClass::get(name) {
+            return existing;
+        }
+        let mut builder = ClassBuilder::new(name, NSObject::class())
+            .expect("failed to build BNotchDragSource");
+        extern "C" fn mask(
+            _this: NonNull<AnyObject>,
+            _cmd: Sel,
+            _session: NonNull<AnyObject>,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Generic
+        }
+        let imp: extern "C" fn(
+            NonNull<AnyObject>,
+            Sel,
+            NonNull<AnyObject>,
+            NSDraggingContext,
+        ) -> NSDragOperation = mask;
+        unsafe {
+            builder.add_method(
+                sel!(draggingSession:sourceOperationMaskForDraggingContext:),
+                imp,
+            );
+        }
+        builder.register()
+    })
+}
+
+fn start_macos_drag_on_main(window: &WebviewWindow, paths: &[String]) -> Result<(), String> {
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| "start_native_file_drag must run on main thread".to_string())?;
+    let ns_ptr = window
+        .ns_window()
+        .map_err(|e| format!("failed to acquire NSWindow: {e}"))?;
+    let ptr = NonNull::new(ns_ptr.cast::<NSWindow>())
+        .ok_or_else(|| "null NSWindow".to_string())?;
+    let ns_window = unsafe { ptr.as_ref() };
+    let content_view = ns_window
+        .contentView()
+        .ok_or_else(|| "window has no contentView".to_string())?;
+    let event = NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .ok_or_else(|| "no active pointer event for drag session".to_string())?;
+
+    let mut dragging_items: Vec<Retained<NSDraggingItem>> = Vec::with_capacity(paths.len());
+    for (idx, raw) in paths.iter().enumerate() {
+        let ns_path = NSString::from_str(raw);
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let writer = ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*url);
+        let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&ns_path);
+        icon.setSize(NSSize::new(40.0, 40.0));
+        let frame = NSRect::new(
+            NSPoint::new((idx as f64) * 6.0, 0.0),
+            NSSize::new(40.0, 40.0),
+        );
+        unsafe {
+            let icon_obj: &AnyObject = &icon;
+            item.setDraggingFrame_contents(frame, Some(icon_obj));
+        }
+        dragging_items.push(item);
+    }
+
+    let item_refs: Vec<&NSDraggingItem> = dragging_items.iter().map(|i| &**i).collect();
+    let ns_items = NSArray::from_slice(&item_refs);
+
+    let source_cls = ensure_drag_source_class();
+    let source_obj: Retained<AnyObject> = unsafe { msg_send![source_cls, new] };
+    let source_proto = unsafe {
+        &*(Retained::as_ptr(&source_obj) as *const ProtocolObject<dyn NSDraggingSource>)
+    };
+    let _session = content_view.beginDraggingSessionWithItems_event_source(
+        &ns_items,
+        &event,
+        source_proto,
+    );
+    Ok(())
 }
 
 #[derive(Clone)]

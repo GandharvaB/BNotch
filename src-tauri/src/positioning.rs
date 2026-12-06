@@ -1,4 +1,4 @@
-use crate::types::{DisplayInfo, DisplayMode, IslandLayout, LogicalRect};
+use crate::types::{DisplayInfo, DisplayMode, IslandLayout, LogicalPoint, LogicalRect};
 
 /// Fixed native window logical width (animations never resize the native window).
 pub const WINDOW_WIDTH: f64 = 720.0;
@@ -14,13 +14,42 @@ pub const SIMULATED_PILL_TOP_MARGIN: f64 = 8.0;
 const MIN_NOTCH_WIDTH: f64 = 40.0;
 
 /// Computes the fixed-size window frame and local notch/idle-pill coordinates
-/// from OS-agnostic display metrics.
-///
-/// In Prompt 1, `DisplayMode::Primary` is implemented; `Active` and `All`
-/// fall back to the primary display until multi-display support is added.
-pub fn compute_island_layout(displays: &[DisplayInfo], _mode: DisplayMode) -> Option<IslandLayout> {
-    let target = select_primary_display(displays)?;
+/// from OS-agnostic display metrics and optional cursor coordinate for `Active` mode.
+pub fn compute_island_layout_with_cursor(
+    displays: &[DisplayInfo],
+    mode: DisplayMode,
+    cursor: Option<LogicalPoint>,
+) -> Option<IslandLayout> {
+    let target = match mode {
+        DisplayMode::Active => cursor
+            .and_then(|pt| displays.iter().find(|d| d.bounds.contains(pt)))
+            .or_else(|| select_primary_display(displays)),
+        DisplayMode::Primary | DisplayMode::All => select_primary_display(displays),
+    }?;
     Some(compute_layout_for_display(target))
+}
+
+/// Computes the primary/active island layout.
+pub fn compute_island_layout(displays: &[DisplayInfo], mode: DisplayMode) -> Option<IslandLayout> {
+    compute_island_layout_with_cursor(displays, mode, None)
+}
+
+/// Computes fixed-size island layouts for every connected display (`DisplayMode::All`),
+/// placing the primary display first.
+pub fn compute_all_island_layouts(displays: &[DisplayInfo]) -> Vec<IslandLayout> {
+    let mut ordered: Vec<&DisplayInfo> = Vec::with_capacity(displays.len());
+    if let Some(primary) = select_primary_display(displays) {
+        ordered.push(primary);
+        for d in displays {
+            if d.id != primary.id {
+                ordered.push(d);
+            }
+        }
+    }
+    ordered
+        .into_iter()
+        .map(compute_layout_for_display)
+        .collect()
 }
 
 fn select_primary_display(displays: &[DisplayInfo]) -> Option<&DisplayInfo> {
@@ -249,5 +278,44 @@ mod tests {
     #[test]
     fn empty_displays_returns_none() {
         assert!(compute_island_layout(&[], DisplayMode::Primary).is_none());
+    }
+
+    #[test]
+    fn active_and_all_display_modes_route_and_enumerate_screens() {
+        let primary = DisplayInfo {
+            id: "primary".into(),
+            is_primary: true,
+            bounds: LogicalRect::new(0.0, 0.0, 1440.0, 900.0),
+            scale_factor: 2.0,
+            safe_area_top: 0.0,
+            aux_top_left: None,
+            aux_top_right: None,
+        };
+        let external = DisplayInfo {
+            id: "external".into(),
+            is_primary: false,
+            bounds: LogicalRect::new(1440.0, 0.0, 2560.0, 1440.0),
+            scale_factor: 1.0,
+            safe_area_top: 0.0,
+            aux_top_left: None,
+            aux_top_right: None,
+        };
+        let list = [external.clone(), primary.clone()];
+
+        let active_on_ext = compute_island_layout_with_cursor(
+            &list,
+            DisplayMode::Active,
+            Some(LogicalPoint {
+                x: 2000.0,
+                y: 300.0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(active_on_ext.display_id, "external");
+
+        let all = compute_all_island_layouts(&list);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].display_id, "primary");
+        assert_eq!(all[1].display_id, "external");
     }
 }

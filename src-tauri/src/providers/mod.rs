@@ -27,6 +27,7 @@ pub struct ProviderManager {
     mode: RwLock<ProviderMode>,
     enabled: RwLock<HashMap<ProviderName, bool>>,
     ics_urls: RwLock<Vec<String>>,
+    calendar_range_days: RwLock<(i64, i64)>,
     seq: AtomicU64,
     started_native_streams: RwLock<bool>,
     started_mock_streams: RwLock<bool>,
@@ -43,6 +44,7 @@ impl ProviderManager {
         };
         let initial_enabled = settings::load_enabled_providers(&app);
         let initial_ics = settings::load_ics_urls(&app);
+        let initial_range = settings::load_calendar_range(&app);
 
         Arc::new(Self {
             app,
@@ -53,6 +55,7 @@ impl ProviderManager {
             mode: RwLock::new(initial_mode),
             enabled: RwLock::new(initial_enabled),
             ics_urls: RwLock::new(initial_ics),
+            calendar_range_days: RwLock::new(initial_range),
             seq: AtomicU64::new(1),
             started_native_streams: RwLock::new(false),
             started_mock_streams: RwLock::new(false),
@@ -266,15 +269,19 @@ impl ProviderManager {
                     ProviderEvent::Calendar(ProviderState::Disabled)
                 } else {
                     let now = chrono::Utc::now().timestamp_millis();
+                    let (days_behind, days_ahead) = self
+                        .calendar_range_days
+                        .read()
+                        .map(|g| *g)
+                        .unwrap_or((0, 3));
+                    let start_ms = now - (days_behind.clamp(0, 7) * 86_400_000).max(3_600_000);
+                    let end_ms = now + days_ahead.clamp(1, 30) * 86_400_000;
                     let urls = self
                         .ics_urls
                         .read()
                         .map(|g| g.clone())
                         .unwrap_or_default();
-                    let state = providers
-                        .calendar
-                        .list_events(now - 3_600_000, now + 86_400_000, &urls)
-                        .await;
+                    let state = providers.calendar.list_events(start_ms, end_ms, &urls).await;
                     ProviderEvent::Calendar(state)
                 }
             }
@@ -417,6 +424,19 @@ impl ProviderManager {
         let env = self.snapshot_envelope(ProviderName::Calendar).await;
         let _ = self.app.emit(PROVIDER_EVENT_CHANNEL, env);
         Ok(next)
+    }
+
+    pub async fn set_calendar_range(&self, days_behind: i64, days_ahead: i64) -> Result<(), String> {
+        let clamped = (days_behind.clamp(0, 7), days_ahead.clamp(1, 30));
+        if let Ok(mut guard) = self.calendar_range_days.write() {
+            *guard = clamped;
+        }
+        settings::save_calendar_range(&self.app, clamped.0, clamped.1)?;
+        if self.is_enabled(ProviderName::Calendar) {
+            let env = self.snapshot_envelope(ProviderName::Calendar).await;
+            let _ = self.app.emit(PROVIDER_EVENT_CHANNEL, env);
+        }
+        Ok(())
     }
 
     pub async fn set_mode(self: &Arc<Self>, mode: ProviderMode) {

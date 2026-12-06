@@ -75,6 +75,8 @@ pub fn setup_tray(app: &AppHandle, hit_test: Arc<HitTestController>) -> Result<(
                 let _ = app.emit("island://visibility", next_visible);
             }
             MENU_SETTINGS_ID => {
+                let _ = crate::open_settings_window_inner(app);
+                let _ = app.emit("island://open-settings", ());
                 let _ = app.emit("island://settings-stub", ());
             }
             MENU_AUTOSTART_ID => {

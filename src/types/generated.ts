@@ -40,3 +40,13 @@ export type ProviderEvent = { "provider": "media", "state": ProviderState<MediaS
 export type ProviderEnvelope = { event: ProviderEvent, seq: number, timestamp_ms: number, mode: ProviderMode, };
 
 export type MockDriverAction = { "command": "mediaTogglePlay" } | { "command": "mediaNextTrack" } | { "command": "mediaPrevTrack" } | { "command": "mediaSetTrack", title: string, artist: string, album: string, is_playing: boolean, } | { "command": "calendarTriggerSoon", title: string, minutes_from_now: number, } | { "command": "powerSetPlugged", on_ac_power: boolean, battery_percent: number, } | { "command": "systemSetFullscreen", is_fullscreen: boolean, frontmost_app: string, } | { "command": "hudEmitStub", kind: HudKind, level: number, muted: boolean, };
+
+export type TrayFileStatus = "ok" | "missing" | "offline_volume";
+
+export type TrayFileItem = { id: string, name: string, path: string, original_path: string, is_copied: boolean, is_dir: boolean, size_bytes: number, is_network_volume: boolean, status: TrayFileStatus, thumbnail_data_url: string | null, added_at_ms: number, };
+
+export type PipelineStep = { "kind": "copy_to_folder", destination: string, overwrite: boolean, } | { "kind": "zip_archive", archive_name: string, destination: string | null, } | { "kind": "rename_pattern", pattern: string, } | { "kind": "open_with_app", app_target: string, };
+
+export type PipelineDefinition = { id: string, name: string, description: string, enabled: boolean, built_in: boolean, steps: Array<PipelineStep>, };
+
+export type PipelineRunResult = { pipeline_id: string, pipeline_name: string, output_paths: Array<string>, summary: string, };

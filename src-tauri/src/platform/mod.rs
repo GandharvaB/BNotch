@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -122,6 +123,21 @@ pub trait PlatformBackend: Send + Sync {
     ) -> Result<(), String>;
     fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String>;
     fn create_providers(&self, app: &AppHandle) -> PlatformProviders;
+    fn set_keyboard_focus_allowed(
+        &self,
+        window: &WebviewWindow,
+        allowed: bool,
+    ) -> Result<(), String>;
+    fn is_external_drag_near_top(&self, window_bounds: LogicalRect) -> bool;
+    fn is_network_volume(&self, path: &Path) -> bool;
+    fn file_thumbnail_or_icon_data_url(&self, path: &Path) -> Option<String>;
+    fn start_native_file_drag(
+        &self,
+        window: &WebviewWindow,
+        paths: &[PathBuf],
+    ) -> Result<(), String>;
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), String>;
+    fn open_with_app(&self, app_target: &str, paths: &[PathBuf]) -> Result<(), String>;
 }
 
 /// Constructs the active OS platform backend.
@@ -212,5 +228,41 @@ impl PlatformBackend for UnsupportedBackend {
 
     fn create_providers(&self, _app: &AppHandle) -> PlatformProviders {
         mock::create_mock_providers().0
+    }
+
+    fn set_keyboard_focus_allowed(
+        &self,
+        _window: &WebviewWindow,
+        _allowed: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn is_external_drag_near_top(&self, _window_bounds: LogicalRect) -> bool {
+        false
+    }
+
+    fn is_network_volume(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn file_thumbnail_or_icon_data_url(&self, _path: &Path) -> Option<String> {
+        None
+    }
+
+    fn start_native_file_drag(
+        &self,
+        _window: &WebviewWindow,
+        _paths: &[PathBuf],
+    ) -> Result<(), String> {
+        Err("Native file drag unsupported on this platform".into())
+    }
+
+    fn reveal_in_file_manager(&self, _path: &Path) -> Result<(), String> {
+        Err("Reveal in file manager unsupported on this platform".into())
+    }
+
+    fn open_with_app(&self, _app_target: &str, _paths: &[PathBuf]) -> Result<(), String> {
+        Err("Open with app unsupported on this platform".into())
     }
 }

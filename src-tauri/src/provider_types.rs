@@ -228,6 +228,68 @@ pub enum MockDriverAction {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayFileStatus {
+    Ok,
+    Missing,
+    OfflineVolume,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TrayFileItem {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub original_path: String,
+    pub is_copied: bool,
+    pub is_dir: bool,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub is_network_volume: bool,
+    pub status: TrayFileStatus,
+    pub thumbnail_data_url: Option<String>,
+    #[ts(type = "number")]
+    pub added_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PipelineStep {
+    CopyToFolder {
+        destination: String,
+        overwrite: bool,
+    },
+    ZipArchive {
+        archive_name: String,
+        destination: Option<String>,
+    },
+    RenamePattern {
+        pattern: String,
+    },
+    OpenWithApp {
+        app_target: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PipelineDefinition {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub built_in: bool,
+    pub steps: Vec<PipelineStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PipelineRunResult {
+    pub pipeline_id: String,
+    pub pipeline_name: String,
+    pub output_paths: Vec<String>,
+    pub summary: String,
+}
+
 /// Renders all TypeScript bindings into one consolidated module string.
 pub fn render_typescript_bindings() -> String {
     let cfg = ts_rs::Config::default();
@@ -253,6 +315,11 @@ pub fn render_typescript_bindings() -> String {
         ProviderEvent::decl(&cfg),
         ProviderEnvelope::decl(&cfg),
         MockDriverAction::decl(&cfg),
+        TrayFileStatus::decl(&cfg),
+        TrayFileItem::decl(&cfg),
+        PipelineStep::decl(&cfg),
+        PipelineDefinition::decl(&cfg),
+        PipelineRunResult::decl(&cfg),
     ];
 
     let body = decls

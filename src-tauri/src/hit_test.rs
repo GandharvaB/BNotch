@@ -1,7 +1,7 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use tauri::WebviewWindow;
+use tauri::{Emitter, WebviewWindow};
 
 use crate::platform::PlatformBackend;
 use crate::types::{LogicalPoint, LogicalRect};
@@ -14,20 +14,25 @@ const ACTIVE_POLL_INTERVAL: Duration = Duration::from_micros(16_667);
 /// global mouse-move wakeups (Windows).
 const COARSE_WAKE_INTERVAL: Duration = Duration::from_millis(100);
 
+const DROP_BAND_HEIGHT_PX: f64 = 150.0;
+
 #[derive(Debug, Clone)]
 struct HitTestState {
     window_bounds: LogicalRect,
     hit_rect_local: Option<LogicalRect>,
     is_visible: bool,
     ignoring_cursor: bool,
+    external_drag_active: bool,
 }
 
-/// Pure hit-testing evaluation returning `(cursor_in_window, should_ignore_cursor)`.
-pub fn evaluate_should_ignore(
+/// Pure hit-testing evaluation returning `(cursor_in_window, should_ignore_cursor)`
+/// taking active external top-drag wake into account.
+pub fn evaluate_should_ignore_with_drag(
     is_visible: bool,
     window_bounds: LogicalRect,
     hit_rect_local: Option<LogicalRect>,
     cursor: Option<LogicalPoint>,
+    external_drag_active: bool,
 ) -> (bool, bool) {
     let Some(cursor_pt) = cursor else {
         return (false, true);
@@ -39,6 +44,10 @@ pub fn evaluate_should_ignore(
 
     if !is_visible {
         return (true, true);
+    }
+
+    if external_drag_active && cursor_pt.y <= window_bounds.y + DROP_BAND_HEIGHT_PX {
+        return (true, false);
     }
 
     let Some(local) = hit_rect_local else {
@@ -56,6 +65,16 @@ pub fn evaluate_should_ignore(
     (true, !inside_hit)
 }
 
+/// Pure hit-testing evaluation returning `(cursor_in_window, should_ignore_cursor)`.
+pub fn evaluate_should_ignore(
+    is_visible: bool,
+    window_bounds: LogicalRect,
+    hit_rect_local: Option<LogicalRect>,
+    cursor: Option<LogicalPoint>,
+) -> (bool, bool) {
+    evaluate_should_ignore_with_drag(is_visible, window_bounds, hit_rect_local, cursor, false)
+}
+
 pub struct HitTestController {
     state: Arc<Mutex<HitTestState>>,
     wake: Arc<(Mutex<bool>, Condvar)>,
@@ -70,6 +89,7 @@ impl HitTestController {
                 hit_rect_local: None,
                 is_visible: true,
                 ignoring_cursor: true,
+                external_drag_active: false,
             })),
             wake: Arc::new((Mutex::new(false), Condvar::new())),
             backend,
@@ -128,12 +148,27 @@ impl HitTestController {
         };
 
         let cursor = backend.cursor_position();
-        let (in_window, should_ignore) = evaluate_should_ignore(
+        let drag_active = if snapshot.is_visible {
+            backend.is_external_drag_near_top(snapshot.window_bounds)
+        } else {
+            false
+        };
+        let (in_window, should_ignore) = evaluate_should_ignore_with_drag(
             snapshot.is_visible,
             snapshot.window_bounds,
             snapshot.hit_rect_local,
             cursor,
+            drag_active,
         );
+
+        if drag_active != snapshot.external_drag_active {
+            if let Ok(mut guard) = state.lock() {
+                if guard.external_drag_active != drag_active {
+                    guard.external_drag_active = drag_active;
+                    let _ = window.emit("island://external-drag", drag_active);
+                }
+            }
+        }
 
         if should_ignore != snapshot.ignoring_cursor {
             if let Ok(mut guard) = state.lock() {
@@ -225,6 +260,23 @@ mod tests {
         assert_eq!(
             evaluate_should_ignore(false, win, hit, Some(LogicalPoint { x: 750.0, y: 24.0 })),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn external_drag_near_top_wakes_wider_drop_target() {
+        let win = LogicalRect::new(400.0, 0.0, 720.0, 320.0);
+        let hit = Some(LogicalRect::new(280.0, 8.0, 160.0, 34.0));
+        // Cursor is outside idle pill (450, 40) -> normally ignored, but drag active wakes it!
+        assert_eq!(
+            evaluate_should_ignore_with_drag(
+                true,
+                win,
+                hit,
+                Some(LogicalPoint { x: 450.0, y: 40.0 }),
+                true
+            ),
+            (true, false)
         );
     }
 }

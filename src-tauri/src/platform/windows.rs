@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use base64::Engine;
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, WebviewWindow};
 use tokio::sync::mpsc;
-use windows::core::{s, w, PCWSTR};
+use windows::core::{s, w, HSTRING, PCWSTR};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
@@ -22,24 +23,32 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow, HDC, HMONITOR, HRGN, MONITORINFO, MONITORINFOEXW, MONITORINFOF_PRIMARY,
     MONITOR_DEFAULTTOPRIMARY, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, DRIVE_REMOTE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Ole::{
+    IDropSource, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    CIDLData_CreateFromIDArray, ILCreateFromPathW, ILFree, SHDoDragDrop, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, RegisterClassW,
-    SetWindowLongPtrW, SetWindowPos, SetWindowRgn, SystemParametersInfoW, TranslateMessage,
-    GWL_EXSTYLE, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST, MSG, PBT_APMPOWERSTATUSCHANGE,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowRgn, SystemParametersInfoW,
+    TranslateMessage, GWL_EXSTYLE, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST, MSG,
+    PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WM_THEMECHANGED, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::artwork::ArtworkPaletteCache;
@@ -71,12 +80,14 @@ struct EventCallbacks {
 
 pub struct WindowsBackend {
     acrylic_active: AtomicBool,
+    allow_key_focus: AtomicBool,
 }
 
 impl WindowsBackend {
     pub fn new() -> Self {
         Self {
             acrylic_active: AtomicBool::new(false),
+            allow_key_focus: AtomicBool::new(false),
         }
     }
 }
@@ -88,10 +99,19 @@ fn hwnd_from_window(window: &WebviewWindow) -> Result<HWND, String> {
     Ok(HWND(raw.0))
 }
 
-fn apply_island_ex_styles(hwnd: HWND, force_frame_changed: bool) {
+fn apply_island_ex_styles_with_focus(
+    hwnd: HWND,
+    force_frame_changed: bool,
+    allow_key_focus: bool,
+) {
     unsafe {
         let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let updated = (current & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+        let base = (current & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0;
+        let updated = if allow_key_focus {
+            base & !WS_EX_NOACTIVATE.0
+        } else {
+            base | WS_EX_NOACTIVATE.0
+        };
         if updated != current {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated as isize);
         }
@@ -103,6 +123,10 @@ fn apply_island_ex_styles(hwnd: HWND, force_frame_changed: bool) {
         };
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
     }
+}
+
+fn apply_island_ex_styles(hwnd: HWND, force_frame_changed: bool) {
+    apply_island_ex_styles_with_focus(hwnd, force_frame_changed, false);
 }
 
 fn query_windows_version() -> (u32, u32, u32) {
@@ -317,7 +341,11 @@ impl PlatformBackend for WindowsBackend {
 
     fn reapply_styles_after_cursor_toggle(&self, window: &WebviewWindow) -> Result<(), String> {
         let hwnd = hwnd_from_window(window)?;
-        apply_island_ex_styles(hwnd, false);
+        apply_island_ex_styles_with_focus(
+            hwnd,
+            false,
+            self.allow_key_focus.load(Ordering::SeqCst),
+        );
         Ok(())
     }
 
@@ -524,6 +552,126 @@ impl PlatformBackend for WindowsBackend {
             system: Arc::new(WindowsSystemProvider),
             hud: Arc::new(WindowsHudProvider),
         }
+    }
+
+    fn set_keyboard_focus_allowed(
+        &self,
+        window: &WebviewWindow,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.allow_key_focus.store(allowed, Ordering::SeqCst);
+        let hwnd = hwnd_from_window(window)?;
+        apply_island_ex_styles_with_focus(hwnd, false, allowed);
+        if allowed {
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_external_drag_near_top(&self, window_bounds: LogicalRect) -> bool {
+        let left_down = unsafe { (GetAsyncKeyState(0x01) as u16) & 0x8000 != 0 };
+        if !left_down {
+            return false;
+        }
+        let Some(cursor) = self.cursor_position() else {
+            return false;
+        };
+        window_bounds.contains(cursor) && cursor.y <= window_bounds.y + 150.0
+    }
+
+    fn is_network_volume(&self, path: &Path) -> bool {
+        let raw = path.to_string_lossy();
+        if raw.starts_with(r"\\") {
+            return true;
+        }
+        if let Some(root) = path.ancestors().last() {
+            let root_w = HSTRING::from(root.to_string_lossy().as_ref());
+            let dtype = unsafe { GetDriveTypeW(PCWSTR::from_raw(root_w.as_ptr())) };
+            return dtype == DRIVE_REMOTE;
+        }
+        false
+    }
+
+    fn file_thumbnail_or_icon_data_url(&self, _path: &Path) -> Option<String> {
+        None
+    }
+
+    fn start_native_file_drag(
+        &self,
+        window: &WebviewWindow,
+        paths: &[PathBuf],
+    ) -> Result<(), String> {
+        if paths.is_empty() {
+            return Err("no file paths specified for drag".into());
+        }
+        let owned: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        let win = window.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let res: Result<(), String> = (|| {
+                    let hwnd = hwnd_from_window(&win)?;
+                    unsafe {
+                        let _ = OleInitialize(None);
+                        let mut pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(owned.len());
+                        for p in &owned {
+                            let h = HSTRING::from(p.as_str());
+                            let pidl = ILCreateFromPathW(PCWSTR::from_raw(h.as_ptr()));
+                            if !pidl.is_null() {
+                                pidls.push(pidl as *const ITEMIDLIST);
+                            }
+                        }
+                        if pidls.is_empty() {
+                            return Err("no valid paths for Windows shell drag".into());
+                        }
+                        let root = ITEMIDLIST::default();
+                        let data_obj = CIDLData_CreateFromIDArray(&root, Some(&pidls))
+                            .map_err(|e| format!("CIDLData_CreateFromIDArray failed: {e}"));
+                        let drag_res = match data_obj {
+                            Ok(obj) => SHDoDragDrop(
+                                hwnd,
+                                &obj,
+                                None::<&IDropSource>,
+                                DROPEFFECT_COPY | DROPEFFECT_LINK,
+                            )
+                            .map(|_| ())
+                            .map_err(|e| format!("SHDoDragDrop failed: {e}")),
+                            Err(e) => Err(e),
+                        };
+                        for pidl in pidls {
+                            ILFree(Some(pidl));
+                        }
+                        drag_res
+                    }
+                })();
+                let _ = tx.send(res);
+            })
+            .map_err(|e| format!("failed scheduling Windows drag on main thread: {e}"))?;
+        rx.recv()
+            .map_err(|e| format!("Windows drag reply dropped: {e}"))?
+    }
+
+    fn reveal_in_file_manager(&self, path: &Path) -> Result<(), String> {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map_err(|e| format!("failed to reveal file in Explorer: {e}"))?;
+        Ok(())
+    }
+
+    fn open_with_app(&self, app_target: &str, paths: &[PathBuf]) -> Result<(), String> {
+        let mut cmd = std::process::Command::new(app_target);
+        for p in paths {
+            cmd.arg(p);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("failed to open files with {app_target}: {e}"))?;
+        Ok(())
     }
 }
 
