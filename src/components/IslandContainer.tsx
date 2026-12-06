@@ -116,11 +116,12 @@ export function IslandContainer({ previewMode = false }: { previewMode?: boolean
   const isIdle = view.kind === "idle";
   const isGlassMode = view.kind === "peek" || view.kind === "expanded";
 
+  const keyboardFocusEnabled = view.kind === "expanded" || machine.typingLocked;
   useEffect(() => {
     if (!previewMode) {
-      void setKeyboardFocusAllowed(machine.typingLocked);
+      void setKeyboardFocusAllowed(keyboardFocusEnabled);
     }
-  }, [machine.typingLocked, previewMode]);
+  }, [keyboardFocusEnabled, previewMode]);
 
   const targetBox = useMemo(
     () =>

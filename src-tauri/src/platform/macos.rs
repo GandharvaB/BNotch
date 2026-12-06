@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -89,6 +89,8 @@ pub struct MacosBackend {
     glass_view: Arc<Mutex<Option<SendGlassView>>>,
     /// Cached primary screen height (in logical points) for thread-safe Cocoa Y-flip.
     primary_height_bits: AtomicU64,
+    /// Last `NSPasteboardNameDrag.changeCount` observed while no mouse button was pressed.
+    idle_drag_change_count: AtomicI64,
 }
 
 impl MacosBackend {
@@ -97,6 +99,7 @@ impl MacosBackend {
             observers: Mutex::new(Vec::new()),
             glass_view: Arc::new(Mutex::new(None)),
             primary_height_bits: AtomicU64::new(0.0_f64.to_bits()),
+            idle_drag_change_count: AtomicI64::new(-1),
         }
     }
 
@@ -363,6 +366,9 @@ impl PlatformBackend for MacosBackend {
             .ok_or_else(|| "init_app_policy must run on the main thread".to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let pasteboard = unsafe { NSPasteboard::pasteboardWithName(NSPasteboardNameDrag) };
+        self.idle_drag_change_count
+            .store(pasteboard.changeCount() as i64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -659,8 +665,18 @@ impl PlatformBackend for MacosBackend {
     }
 
     fn is_external_drag_near_top(&self, window_bounds: LogicalRect) -> bool {
+        let pasteboard = unsafe { NSPasteboard::pasteboardWithName(NSPasteboardNameDrag) };
+        let change_count = pasteboard.changeCount() as i64;
         let buttons = NSEvent::pressedMouseButtons();
         if (buttons & 1) == 0 {
+            self.idle_drag_change_count
+                .store(change_count, Ordering::Relaxed);
+            return false;
+        }
+        // Only treat the press as an active OS drag if the drag pasteboard changed
+        // since the mouse was last idle (stale items persist in NSPasteboardNameDrag).
+        let idle_count = self.idle_drag_change_count.load(Ordering::Relaxed);
+        if idle_count < 0 || change_count == idle_count {
             return false;
         }
         let Some(cursor) = self.cursor_position() else {
@@ -669,7 +685,6 @@ impl PlatformBackend for MacosBackend {
         if !window_bounds.contains(cursor) || cursor.y > window_bounds.y + 150.0 {
             return false;
         }
-        let pasteboard = unsafe { NSPasteboard::pasteboardWithName(NSPasteboardNameDrag) };
         pasteboard
             .pasteboardItems()
             .is_some_and(|items| !items.is_empty())

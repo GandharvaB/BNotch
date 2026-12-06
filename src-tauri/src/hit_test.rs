@@ -65,6 +65,18 @@ pub fn evaluate_should_ignore_with_drag(
     (true, !inside_hit)
 }
 
+/// Returns whether polling `is_external_drag_near_top` is needed for this tick.
+/// Only polls while click-through (`ignoring_cursor`) or maintaining an active
+/// polled drag, so button presses inside an interactive hit rect cannot hijack
+/// into the external Drop Area.
+pub fn should_poll_external_drag(
+    is_visible: bool,
+    ignoring_cursor: bool,
+    external_drag_active: bool,
+) -> bool {
+    is_visible && (ignoring_cursor || external_drag_active)
+}
+
 /// Pure hit-testing evaluation returning `(cursor_in_window, should_ignore_cursor)`.
 pub fn evaluate_should_ignore(
     is_visible: bool,
@@ -148,7 +160,11 @@ impl HitTestController {
         };
 
         let cursor = backend.cursor_position();
-        let drag_active = if snapshot.is_visible {
+        let drag_active = if should_poll_external_drag(
+            snapshot.is_visible,
+            snapshot.ignoring_cursor,
+            snapshot.external_drag_active,
+        ) {
             backend.is_external_drag_near_top(snapshot.window_bounds)
         } else {
             false
@@ -278,5 +294,13 @@ mod tests {
             ),
             (true, false)
         );
+    }
+
+    #[test]
+    fn internal_clicks_do_not_poll_external_drag_when_already_interactive() {
+        assert!(!should_poll_external_drag(true, false, false));
+        assert!(should_poll_external_drag(true, true, false));
+        assert!(should_poll_external_drag(true, false, true));
+        assert!(!should_poll_external_drag(false, true, true));
     }
 }

@@ -59,7 +59,10 @@ export function ExpandedWidgetGrid() {
           <button
             type="button"
             className="bnotch-chip-btn"
-            onClick={() => void openSettingsWindow()}
+            onClick={() => {
+              void openSettingsWindow();
+              dispatch({ type: "swipeUp" });
+            }}
           >
             {t("expanded.settings")}
           </button>

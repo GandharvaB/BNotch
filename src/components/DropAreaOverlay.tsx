@@ -7,6 +7,7 @@ import type { PipelineDefinition } from "../types/generated";
 export function DropAreaOverlay() {
   const { t } = useTranslation();
   const [hoveredTarget, setHoveredTarget] = useState<string | null>(null);
+  const [emptyNotice, setEmptyNotice] = useState<string | null>(null);
 
   const items = useFilesStore((s) => s.items);
   const selectedIds = useFilesStore((s) => s.selectedIds);
@@ -52,7 +53,11 @@ export function DropAreaOverlay() {
 
   const handleRunPipeline = async (pipeline: PipelineDefinition, paths: string[]) => {
     const effectivePaths = paths.length > 0 ? paths : fallbackSelectedPaths();
-    if (effectivePaths.length === 0) return;
+    if (effectivePaths.length === 0) {
+      setEmptyNotice("Drop files here or add files to the tray first.");
+      return;
+    }
+    setEmptyNotice(null);
     await runPipeline(pipeline, effectivePaths);
   };
 
@@ -127,6 +132,7 @@ export function DropAreaOverlay() {
       </div>
 
       {error ? <div className="bnotch-error-text">{error}</div> : null}
+      {!error && emptyNotice ? <div className="bnotch-peek-subtitle">{emptyNotice}</div> : null}
       {lastPipelineResult ? (
         <div className="bnotch-peek-subtitle" data-testid="pipeline-result-summary">
           {lastPipelineResult.pipeline_name}: {lastPipelineResult.summary}
