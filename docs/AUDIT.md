@@ -31,14 +31,14 @@ A comprehensive security, reliability, dead-code, performance, and UX/accessibil
 
 ### Tauri Capabilities Least-Privilege Matrix
 After Prompt 5 remediation:
-- **`island` window ([src-tauri/capabilities/island.json](../src-tauri/capabilities/island.json)):** Core window/event APIs, scoped `store:allow-get`/`set`/`save`, and `dialog:allow-open` (for Files Tray browse). No `autostart` or destructive store delete calls.
-- **`settings` window ([src-tauri/capabilities/settings.json](../src-tauri/capabilities/settings.json)):** Scoped store permissions, `dialog:allow-open`/`allow-save`, `autostart`, and `updater:allow-check`/`allow-download-and-install`.
-- **`island-display-*` windows ([src-tauri/capabilities/multi-display.json](../src-tauri/capabilities/multi-display.json)):** Strict read/render-only `core:event:default` and `core:window:default`. Zero filesystem/dialog/autostart/updater permissions.
+- **`island` window ([src-tauri/capabilities/island.json](../src-tauri/capabilities/island.json)):** Core window/event APIs (`core:default`), scoped `store:allow-load`/`get-store`/`get`/`set`/`save`/`reload`, `dialog:allow-open` (Files Tray browse), and read-only `autostart:allow-is-enabled` (for first-run migration). No `autostart` write or destructive store delete calls.
+- **`settings` window ([src-tauri/capabilities/settings.json](../src-tauri/capabilities/settings.json)):** Core APIs (`core:default`), scoped store read/write permissions, `dialog:allow-open`/`allow-save`/`allow-message`, `autostart` read/write, and `updater:allow-check`/`download`/`install`/`download-and-install`.
+- **`island-display-*` windows ([src-tauri/capabilities/multi-display.json](../src-tauri/capabilities/multi-display.json)):** Strict read-only `core:default`, `store:allow-load`/`get-store`/`get`/`reload`, and `autostart:allow-is-enabled`. Zero filesystem/dialog/store-write/updater permissions.
 
 ### Strict Content Security Policy (CSP)
 Replaced `"csp": null` in [src-tauri/tauri.conf.json](../src-tauri/tauri.conf.json) with:
 ```text
-default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'self' mediastream:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
 ```
 - **Why `'unsafe-inline'` only in `style-src`:** Required by React runtime inline style objects (`style={{ ... }}`) and CSS custom property bindings (`--media-dominant`), while `script-src 'self'` strictly blocks all inline/eval scripts.
 
