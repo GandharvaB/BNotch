@@ -26,7 +26,9 @@ chmod +x "${OUT_DIR}/mediaremote-adapter.pl"
 
 if command -v cmake >/dev/null 2>&1; then
   echo "Building MediaRemoteAdapter.framework with CMake..."
-  cmake -S "${SRC_DIR}" -B "${TMP_DIR}/build" -DCMAKE_BUILD_TYPE=Release
+  cmake -S "${SRC_DIR}" -B "${TMP_DIR}/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
   cmake --build "${TMP_DIR}/build" --config Release
   rm -rf "${OUT_DIR}/MediaRemoteAdapter.framework"
   cp -R "${TMP_DIR}/build/MediaRemoteAdapter.framework" "${OUT_DIR}/MediaRemoteAdapter.framework"

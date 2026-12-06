@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            runner_os: macOS
+            artifact_id: macos-arm64
+          - name: macOS x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            runner_os: macOS
+            artifact_id: macos-x64
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            runner_os: Windows
+            artifact_id: windows-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build macOS MediaRemote adapter framework
+        if: matrix.runner_os == 'macOS'
+        run: bash ./scripts/setup-mediaremote-adapter.sh
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify lint, tests, and bundle budget
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          node scripts/check-bundle-budget.mjs
+
+      - name: Verify Rust checks
+        working-directory: src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --target ${{ matrix.target }} --all-targets -- -D warnings
+          cargo test --target ${{ matrix.target }}
+
+      - name: Build release bundles (signed updater when secret configured, unsigned fallback otherwise)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # ------------------------------------------------------------------
+          # OPTIONAL macOS Developer ID signing & Apple notarization secrets:
+          # Uncomment and add the corresponding secrets in GitHub Settings ->
+          # Secrets and variables -> Actions to enable Developer ID signing.
+          # ------------------------------------------------------------------
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            pnpm tauri build --target "${{ matrix.target }}"
+          else
+            echo "TAURI_SIGNING_PRIVATE_KEY is unset; building unsigned release artifacts."
+            pnpm tauri build --no-sign --target "${{ matrix.target }}" --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+
+      # --------------------------------------------------------------------
+      # OPTIONAL Windows code signing (Authenticode EV / OV / Trusted Signing):
+      # Configure WINDOWS_CERTIFICATE + WINDOWS_CERTIFICATE_PASSWORD (or
+      # Azure SignTool) and sign release binaries / NSIS installer before
+      # packaging the portable ZIP below.
+      # --------------------------------------------------------------------
+
+      - name: Package Windows portable ZIP and release assets
+        shell: bash
+        run: |
+          OUT="release-assets/${{ matrix.artifact_id }}"
+          mkdir -p "${OUT}"
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+
+          if [ "${{ matrix.runner_os }}" = "macOS" ]; then
+            find "${BUNDLE_DIR}/dmg" -maxdepth 1 -type f -name '*.dmg' -exec cp {} "${OUT}/" \; || true
+            for f in "${BUNDLE_DIR}/macos/"*.app.tar.gz; do
+              [ -f "$f" ] || continue
+              cp "$f" "${OUT}/BNotch_${{ matrix.artifact_id }}.app.tar.gz"
+            done
+            for s in "${BUNDLE_DIR}/macos/"*.app.tar.gz.sig; do
+              [ -f "$s" ] || continue
+              cp "$s" "${OUT}/BNotch_${{ matrix.artifact_id }}.app.tar.gz.sig"
+            done
+          else
+            find "${BUNDLE_DIR}/nsis" -maxdepth 1 -type f \( -name '*-setup.exe' -o -name '*-setup.exe.sig' \) -exec cp {} "${OUT}/" \; || true
+            PORTABLE_STAGE="$(mktemp -d)"
+            WIN_EXE="$(find "src-tauri/target/${{ matrix.target }}/release" -maxdepth 1 -type f -iname 'bnotch.exe' | head -n 1)"
+            cp "${WIN_EXE}" "${PORTABLE_STAGE}/BNotch.exe"
+            cp LICENSE "${PORTABLE_STAGE}/LICENSE.txt"
+            cp README.md "${PORTABLE_STAGE}/README.md"
+            pwsh -NoProfile -Command "Compress-Archive -Path '${PORTABLE_STAGE}/*' -DestinationPath '${OUT}/BNotch_${{ github.ref_name }}_x64-portable.zip' -Force"
+            rm -rf "${PORTABLE_STAGE}"
+          fi
+
+      - name: Upload platform release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bnotch-${{ matrix.artifact_id }}
+          path: release-assets/${{ matrix.artifact_id }}/*
+          if-no-files-found: error
+
+  publish:
+    name: Assemble Release & Updater Manifest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Generate signed latest.json updater manifest (if signatures present)
+        run: |
+          node scripts/generate-updater-manifest.mjs \
+            --dir dist-artifacts \
+            --version "${GITHUB_REF_NAME#v}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "${GITHUB_REF_NAME}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            dist-artifacts/*
