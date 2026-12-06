@@ -102,6 +102,9 @@ pub struct PlatformProviders {
 /// live behind traits in `src-tauri/src/platform/{macos,windows,mock}.rs`.
 pub trait PlatformBackend: Send + Sync {
     fn init_app_policy(&self) -> Result<(), String>;
+    fn on_app_ready(&self, _app: &AppHandle) -> Result<(), String> {
+        Ok(())
+    }
     fn configure_island_window(&self, window: &WebviewWindow) -> Result<(), String>;
     fn reapply_styles_after_cursor_toggle(&self, window: &WebviewWindow) -> Result<(), String>;
     fn displays(&self, app: &AppHandle) -> Result<Vec<DisplayInfo>, String>;

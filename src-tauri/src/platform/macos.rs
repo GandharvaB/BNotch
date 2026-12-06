@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -323,56 +323,14 @@ fn ensure_or_update_glass_view(
     Ok(())
 }
 
-static ALLOW_KEY_FOCUS: AtomicBool = AtomicBool::new(false);
-
-/// Registers (once) a zero-ivar runtime subclass of Tauri's `NSWindow` class that
-/// rejects key/main window status unless `ALLOW_KEY_FOCUS` is explicitly enabled
-/// for text entry or keyboard navigation.
-fn ensure_non_activating_subclass(base_class: &AnyClass) -> &'static AnyClass {
-    static SUBCLASS: OnceLock<&'static AnyClass> = OnceLock::new();
-    SUBCLASS.get_or_init(|| {
-        let name = c"BNotchNonActivatingWindow";
-        if let Some(existing) = AnyClass::get(name) {
-            return existing;
-        }
-        let mut builder = ClassBuilder::new(name, base_class)
-            .expect("failed to register BNotchNonActivatingWindow subclass");
-
-        extern "C" fn allow_key(_this: NonNull<AnyObject>, _cmd: Sel) -> Bool {
-            Bool::new(ALLOW_KEY_FOCUS.load(Ordering::SeqCst))
-        }
-
-        extern "C" fn return_no(_this: NonNull<AnyObject>, _cmd: Sel) -> Bool {
-            Bool::NO
-        }
-
-        let key_imp: extern "C" fn(NonNull<AnyObject>, Sel) -> Bool = allow_key;
-        let main_imp: extern "C" fn(NonNull<AnyObject>, Sel) -> Bool = return_no;
-        unsafe {
-            builder.add_method(sel!(canBecomeKeyWindow), key_imp);
-            builder.add_method(sel!(canBecomeMainWindow), main_imp);
-        }
-
-        builder.register()
-    })
-}
-
-fn configure_ns_window(ns_window_ptr: *mut c_void) -> Result<(), String> {
+fn configure_ns_window(win: &WebviewWindow, ns_window_ptr: *mut c_void) -> Result<(), String> {
     let ptr = NonNull::new(ns_window_ptr.cast::<NSWindow>())
         .ok_or_else(|| "null NSWindow pointer".to_string())?;
 
+    let _ = win.set_focusable(false);
+
     unsafe {
         let ns_window = ptr.as_ref();
-
-        let obj: &AnyObject = ptr.cast().as_ref();
-        let current_class = obj.class();
-        let target_class = ensure_non_activating_subclass(current_class);
-        if current_class != target_class {
-            objc2::ffi::object_setClass(
-                ns_window_ptr.cast::<AnyObject>(),
-                (target_class as *const AnyClass).cast(),
-            );
-        }
 
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -385,13 +343,15 @@ fn configure_ns_window(ns_window_ptr: *mut c_void) -> Result<(), String> {
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle,
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::Auxiliary,
         );
 
         let content_view = ns_window.contentView();
         if let Some(view) = content_view {
             let _: () = msg_send![&*view, setWantsLayer: true];
         }
+        ns_window.orderFrontRegardless();
     }
 
     Ok(())
@@ -406,6 +366,16 @@ impl PlatformBackend for MacosBackend {
         Ok(())
     }
 
+    fn on_app_ready(&self, app: &AppHandle) -> Result<(), String> {
+        let _ = self.init_app_policy();
+        for (label, win) in app.webview_windows() {
+            if label == "island" || label.starts_with("island-display-") {
+                let _ = self.configure_island_window(&win);
+            }
+        }
+        Ok(())
+    }
+
     fn configure_island_window(&self, window: &WebviewWindow) -> Result<(), String> {
         let win = window.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -414,7 +384,7 @@ impl PlatformBackend for MacosBackend {
                 let res = win
                     .ns_window()
                     .map_err(|e| format!("failed to get ns_window: {e}"))
-                    .and_then(configure_ns_window);
+                    .and_then(|ptr| configure_ns_window(&win, ptr));
                 let _ = tx.send(res);
             })
             .map_err(|e| format!("run_on_main_thread failed: {e}"))?;
@@ -471,7 +441,9 @@ impl PlatformBackend for MacosBackend {
                         .ok_or_else(|| "null NSWindow pointer".to_string())?;
                     let cocoa_rect = top_left_rect_to_cocoa(bounds, primary_height);
                     unsafe {
-                        ptr.as_ref().setFrame_display(cocoa_rect, true);
+                        let nsw = ptr.as_ref();
+                        nsw.setFrame_display(cocoa_rect, true);
+                        nsw.orderFrontRegardless();
                     }
                     Ok(primary_height)
                 })();
@@ -664,7 +636,7 @@ impl PlatformBackend for MacosBackend {
         window: &WebviewWindow,
         allowed: bool,
     ) -> Result<(), String> {
-        ALLOW_KEY_FOCUS.store(allowed, Ordering::SeqCst);
+        let _ = window.set_focusable(allowed);
         let win = window.clone();
         window
             .run_on_main_thread(move || {

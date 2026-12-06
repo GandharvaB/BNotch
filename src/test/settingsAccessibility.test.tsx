@@ -44,12 +44,16 @@ describe("Settings Window & Axe Accessibility", () => {
     ]);
 
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("#panel-general")?.hasAttribute("hidden")).toBe(false);
+    expect(container.querySelector("#panel-gestures")?.hasAttribute("hidden")).toBe(true);
 
-    // Keyboard ArrowRight switches tab cleanly
+    // Keyboard ArrowRight switches tab cleanly and hides previous panel
     await act(async () => {
       tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
     expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector("#panel-general")?.hasAttribute("hidden")).toBe(true);
+    expect(container.querySelector("#panel-gestures")?.hasAttribute("hidden")).toBe(false);
 
     // Activities tab exposes live preview
     await act(async () => {

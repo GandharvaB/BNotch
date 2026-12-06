@@ -1,10 +1,14 @@
 .settings-root {
   min-height: 100vh;
+  height: 100vh;
+  overflow-y: auto;
   background: #0b101b;
   color: #f8fafc;
   font-family: var(--bnotch-font-sans);
   display: flex;
   flex-direction: column;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .settings-root[data-theme="light"] {
@@ -119,6 +123,10 @@
   gap: 16px;
 }
 
+.settings-panel-stack[hidden] {
+  display: none;
+}
+
 .settings-card {
   background: #131b2c;
   border: 1px solid rgba(148, 163, 184, 0.24);
@@ -169,6 +177,11 @@
   background: #0b101b;
   color: #f8fafc;
   font-size: 13px;
+  min-width: 0;
+}
+
+.settings-btn-row .settings-input {
+  flex: 1 1 210px;
 }
 
 .settings-root[data-theme="light"] .settings-input,

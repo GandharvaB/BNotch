@@ -15,6 +15,7 @@ pub mod types;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -56,6 +57,10 @@ impl AppState {
 
 #[tauri::command]
 fn set_hit_rect(state: State<'_, AppState>, rect: Option<LogicalRect>) {
+    static FIRST_HIT_LOGGED: AtomicBool = AtomicBool::new(false);
+    if !FIRST_HIT_LOGGED.swap(true, Ordering::Relaxed) {
+        logger::log_info("ipc", &format!("first set_hit_rect received: {rect:?}"));
+    }
     state.hit_test.set_hit_rect(rect);
 }
 
@@ -608,7 +613,8 @@ pub fn run() {
     let hit_test = HitTestController::new(initial_bounds, backend.clone());
     let shortcut_hit_test = hit_test.clone();
 
-    if let Err(err) = tauri::Builder::default()
+    let ready_ran = AtomicBool::new(false);
+    let builder_res = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             logger::log_info(
                 "single_instance",
@@ -617,6 +623,7 @@ pub fn run() {
             let st = app.state::<AppState>();
             st.hit_test.set_visible(true);
             let _ = app.emit("island://visibility", true);
+            let _ = app.emit("island://toggle-hotkey", ());
             if let Some(settings_win) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
                 let _ = settings_win.show();
                 let _ = settings_win.unminimize();
@@ -765,11 +772,26 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-    {
-        // Log cleanly at application exit boundary instead of panicking.
-        let msg = format!("error while running BNotch: {err}");
-        logger::log_error("tauri", &msg);
-        eprintln!("{msg}");
+        .build(tauri::generate_context!());
+
+    match builder_res {
+        Ok(app) => {
+            app.run(move |app_handle, event| {
+                if let tauri::RunEvent::Ready = event {
+                    if !ready_ran.swap(true, Ordering::SeqCst) {
+                        let st = app_handle.state::<AppState>();
+                        let _ = st.backend.on_app_ready(app_handle);
+                        let _ =
+                            reposition_island(app_handle, &st.backend, &st.hit_test, &st.layout);
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            // Log cleanly at application exit boundary instead of panicking.
+            let msg = format!("error while running BNotch: {err}");
+            logger::log_error("tauri", &msg);
+            eprintln!("{msg}");
+        }
     }
 }
