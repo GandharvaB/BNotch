@@ -19,16 +19,17 @@ use windows::Storage::Streams::{Buffer, InputStreamOptions};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint,
-    MonitorFromWindow, HDC, HMONITOR, HRGN, MONITORINFO, MONITORINFOEXW, MONITORINFOF_PRIMARY,
+    MonitorFromWindow, SetWindowRgn, HDC, HMONITOR, HRGN, MONITORINFO, MONITORINFOEXW,
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, DRIVE_REMOTE};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Ole::{IDropSource, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -39,8 +40,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, RegisterClassW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowRgn, SystemParametersInfoW,
-    TranslateMessage, GWLP_USERDATA, GWL_EXSTYLE, HWND_MESSAGE, HWND_TOPMOST, MSG,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, TranslateMessage,
+    GWLP_USERDATA, GWL_EXSTYLE, HWND_MESSAGE, HWND_TOPMOST, MONITORINFOF_PRIMARY, MSG,
     PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
     SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_DISPLAYCHANGE,
@@ -177,7 +178,7 @@ fn query_increase_contrast() -> bool {
         )
         .is_ok()
         {
-            return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+            return (hc.dwFlags.0 & HCF_HIGHCONTRASTON.0) != 0;
         }
     }
     false
