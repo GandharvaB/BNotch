@@ -419,7 +419,11 @@ mod tests {
                 pattern: "{name}.{ext}".into(),
             }],
         };
-        let too_many_inputs = vec!["/tmp/a.txt".to_string(); MAX_PIPELINE_INPUTS + 1];
+        let sample_input = std::env::temp_dir()
+            .join("a.txt")
+            .to_string_lossy()
+            .to_string();
+        let too_many_inputs = vec![sample_input.clone(); MAX_PIPELINE_INPUTS + 1];
         assert!(execute_pipeline(&*backend, &def, &too_many_inputs).is_err());
 
         let too_many_steps_def = PipelineDefinition {
@@ -431,7 +435,7 @@ mod tests {
             ],
             ..def
         };
-        assert!(execute_pipeline(&*backend, &too_many_steps_def, &["/tmp/a.txt".into()]).is_err());
+        assert!(execute_pipeline(&*backend, &too_many_steps_def, &[sample_input]).is_err());
     }
 
     #[test]

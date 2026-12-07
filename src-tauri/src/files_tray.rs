@@ -251,20 +251,28 @@ mod tests {
 
     #[test]
     fn rejects_traversal_relative_and_empty_paths() {
+        let valid_sample = std::env::temp_dir()
+            .join("valid.txt")
+            .to_string_lossy()
+            .to_string();
         assert!(sanitize_raw_path("").is_err());
         assert!(sanitize_raw_path("relative/notes.txt").is_err());
         assert!(sanitize_raw_path("/tmp/../etc/passwd").is_err());
         assert!(sanitize_raw_path("/tmp/ok\0bad").is_err());
-        assert!(sanitize_raw_path("/tmp/valid.txt").is_ok());
+        assert!(sanitize_raw_path(&valid_sample).is_ok());
     }
 
     #[test]
     fn validates_tray_item_limits_and_paths() {
+        let sample = std::env::temp_dir()
+            .join("a.txt")
+            .to_string_lossy()
+            .to_string();
         let ok = TrayFileItem {
             id: "1".into(),
             name: "a.txt".into(),
-            path: "/tmp/a.txt".into(),
-            original_path: "/tmp/a.txt".into(),
+            path: sample.clone(),
+            original_path: sample,
             is_copied: false,
             is_dir: false,
             size_bytes: 0,
