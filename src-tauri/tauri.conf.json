@@ -36,6 +36,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "BELLI",
+    "copyright": "Copyright © 2026 BELLI. Developed by \"BELLI\".",
     "createUpdaterArtifacts": true,
     "resources": ["resources/mediaremote-adapter/*"],
     "icon": [

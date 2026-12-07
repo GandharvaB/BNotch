@@ -83,6 +83,9 @@ describe("Settings Window & Axe Accessibility", () => {
     await act(async () => {
       tabs[6].dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
+    expect(container.querySelector('[data-testid="about-developed-by"]')?.textContent).toBe(
+      'Developed by "BELLI"',
+    );
     const buttons = Array.from(container.querySelectorAll("button"));
     const updateBtn = buttons.find((b) => b.textContent?.includes("Check for Updates"));
     const diagBtn = buttons.find((b) => b.textContent?.includes("Copy Diagnostics"));
@@ -94,9 +97,9 @@ describe("Settings Window & Axe Accessibility", () => {
     });
     const diagField = container.querySelector('textarea[aria-label="Local diagnostics output"]');
     expect(diagField).not.toBeNull();
-    expect(diagField?.textContent ?? (diagField as HTMLTextAreaElement | null)?.value).toContain(
-      "BNotch Diagnostics Report (Local Only)",
-    );
+    const diagText = diagField?.textContent ?? (diagField as HTMLTextAreaElement | null)?.value;
+    expect(diagText).toContain("BNotch Diagnostics Report (Local Only)");
+    expect(diagText).toContain('Developed by "BELLI"');
   });
 
   it("passes axe-core automated accessibility audit with zero violations", async () => {

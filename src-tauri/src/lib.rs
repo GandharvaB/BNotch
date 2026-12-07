@@ -460,6 +460,7 @@ async fn get_diagnostics_report(
         "Privacy notice: generated locally on this machine; nothing is transmitted over the network."
     );
     let _ = writeln!(out, "Version: {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "Developer: Developed by \"BELLI\"");
     let _ = writeln!(
         out,
         "Target OS / Arch: {} / {}",

@@ -2,7 +2,8 @@
   "translation": {
     "app": {
       "name": "BNotch",
-      "tagline": "Liquid Glass Dynamic Island"
+      "tagline": "Liquid Glass Dynamic Island",
+      "developedBy": "Developed by \"BELLI\""
     },
     "common": {
       "close": "Close",

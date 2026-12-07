@@ -1,6 +1,6 @@
 # Privacy Policy
 
-BNotch is a **100% local, privacy-first desktop utility**.
+BNotch (**Developed by "BELLI"**) is a **100% local, privacy-first desktop utility**.
 
 ## Zero Telemetry
 

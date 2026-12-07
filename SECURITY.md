@@ -1,5 +1,7 @@
 # Security Policy
 
+BNotch (**Developed by "BELLI"**) security reporting and defensive guarantees.
+
 ## Supported Versions
 
 | Version | Supported |

@@ -184,6 +184,7 @@ export function SettingsApp() {
         "# BNotch Diagnostics Report (Local Only)",
         "Privacy notice: generated locally on this device; zero network traffic sent.",
         "Version: 0.1.0",
+        'Developer: Developed by "BELLI"',
         `Glass Tier: ${capabilities.tier} (${capabilities.os})`,
         `ReduceMotion=${effectiveA11y.reduceMotion} ReduceTransparency=${effectiveA11y.reduceTransparency} IncreaseContrast=${effectiveA11y.increaseContrast}`,
       ].join("\n");
@@ -302,7 +303,8 @@ export function SettingsApp() {
           <div>
             <h1 className="settings-title">{t("settings.windowTitle")}</h1>
             <p className="settings-subtitle">
-              Schema v{settings.schemaVersion} · Tier {capabilities.tier} · {capabilities.os}
+              Schema v{settings.schemaVersion} · Tier {capabilities.tier} · {capabilities.os} ·{" "}
+              {t("app.developedBy")}
             </p>
           </div>
         </div>
@@ -1407,9 +1409,15 @@ export function SettingsApp() {
         >
           <div className="settings-card">
             <h2 className="settings-section-heading">About BNotch</h2>
+            <p className="settings-about-credit" data-testid="about-developed-by">
+              {t("app.developedBy")}
+            </p>
             <div className="settings-about-grid">
               <div>
                 <strong>Version:</strong> 0.1.0 (MIT License)
+              </div>
+              <div>
+                <strong>Developer:</strong> BELLI ({t("app.developedBy")})
               </div>
               <div>
                 <strong>Glass Tier:</strong> Tier {capabilities.tier} ({capabilities.os})
@@ -1423,8 +1431,8 @@ export function SettingsApp() {
               </div>
             </div>
             <p className="settings-subtitle">
-              Built with Tauri v2, React, Zustand, Motion, and i18next. Original open-source
-              architecture designed for macOS and Windows.
+              {t("app.developedBy")} · Built with Tauri v2, React, Zustand, Motion, and i18next.
+              Original open-source architecture designed for macOS and Windows.
             </p>
             <div className="settings-btn-row">
               <button

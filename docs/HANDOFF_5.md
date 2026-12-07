@@ -1,5 +1,7 @@
 # Prompt 5 Handoff — BNotch (`v0.1.0-rc.1`)
 
+**Developer:** Developed by "BELLI"
+
 **Milestone:** Prompt 5 of 5 (Full Repo Audit, P0/P1 Hardening, Accessibility & Contrast, Reliability, Multi-Arch CI/CD + Signed Updater Workflows, Complete Documentation & Licensing, Clean-Clone Build Verification, Release Candidate Tagging)
 
 ---

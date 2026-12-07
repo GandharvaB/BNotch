@@ -1,5 +1,7 @@
 # BNotch Architecture
 
+**Developed by "BELLI"**
+
 ## High-Level System Diagram
 
 ```mermaid

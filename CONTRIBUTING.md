@@ -1,6 +1,6 @@
 # Contributing to BNotch
 
-Thank you for contributing to BNotch!
+Thank you for contributing to BNotch (**Developed by "BELLI"**)!
 
 ## Prerequisites
 

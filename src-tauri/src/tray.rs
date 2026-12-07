@@ -10,6 +10,7 @@ use crate::hit_test::HitTestController;
 const MENU_TOGGLE_ID: &str = "toggle_visibility";
 const MENU_SETTINGS_ID: &str = "settings_stub";
 const MENU_AUTOSTART_ID: &str = "launch_at_login";
+const MENU_CREDIT_ID: &str = "developed_by";
 const MENU_QUIT_ID: &str = "quit";
 
 pub fn setup_tray(app: &AppHandle, hit_test: Arc<HitTestController>) -> Result<(), String> {
@@ -33,6 +34,15 @@ pub fn setup_tray(app: &AppHandle, hit_test: Arc<HitTestController>) -> Result<(
     let separator = PredefinedMenuItem::separator(app)
         .map_err(|e| format!("failed to create separator: {e}"))?;
 
+    let credit_item = MenuItem::with_id(
+        app,
+        MENU_CREDIT_ID,
+        "Developed by \"BELLI\"",
+        false,
+        None::<&str>,
+    )
+    .map_err(|e| format!("failed to create credit menu item: {e}"))?;
+
     let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit BNotch", true, None::<&str>)
         .map_err(|e| format!("failed to create quit menu item: {e}"))?;
 
@@ -43,6 +53,7 @@ pub fn setup_tray(app: &AppHandle, hit_test: Arc<HitTestController>) -> Result<(
             &settings_item,
             &autostart_item,
             &separator,
+            &credit_item,
             &quit_item,
         ],
     )
@@ -58,7 +69,7 @@ pub fn setup_tray(app: &AppHandle, hit_test: Arc<HitTestController>) -> Result<(
 
     TrayIconBuilder::with_id("bnotch-tray")
         .icon(icon)
-        .tooltip("BNotch")
+        .tooltip("BNotch · Developed by \"BELLI\"")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| match event.id().as_ref() {

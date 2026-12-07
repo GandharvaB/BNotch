@@ -1,8 +1,8 @@
 [package]
 name = "bnotch"
 version = "0.1.0"
-description = "Free, open-source Dynamic Island utility for macOS and Windows"
-authors = ["BNotch Contributors"]
+description = "Free, open-source Dynamic Island utility for macOS and Windows — Developed by \"BELLI\""
+authors = ["BELLI"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.77"

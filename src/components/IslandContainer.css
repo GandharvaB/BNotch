@@ -150,6 +150,17 @@
   letter-spacing: 0.02em;
 }
 
+.bnotch-expanded-credit {
+  font-size: 11px;
+  color: var(--bnotch-text-muted);
+  text-align: center;
+  padding-top: 2px;
+}
+
+.bnotch-expanded-credit--grid {
+  grid-column: 1 / -1;
+}
+
 .bnotch-nav-pill,
 .bnotch-lock-pill {
   font-size: 10px;

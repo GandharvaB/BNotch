@@ -2,6 +2,8 @@
   "name": "bnotch",
   "private": true,
   "version": "0.1.0",
+  "description": "Free, open-source Dynamic Island utility for macOS and Windows — Developed by \"BELLI\"",
+  "author": "BELLI",
   "type": "module",
   "scripts": {
     "dev": "vite",

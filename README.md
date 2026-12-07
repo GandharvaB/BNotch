@@ -4,6 +4,8 @@
 
 # BNotch
 
+**Developed by "BELLI"**
+
 A free, open-source, privacy-first Dynamic Island desktop utility for macOS and Windows built with Tauri v2, React, Motion, and a multi-tier liquid glass surface.
 
 > **Release Status:** `v0.1.0-rc.1` — Hardened, packaged, and ready for final multi-hardware manual verification (`docs/HANDOFF_5.md`). Zero telemetry; zero dark patterns; 100% original code.
@@ -137,4 +139,4 @@ Update verification uses `tauri-plugin-updater` and requires maintainers to sign
 
 ## License
 
-[MIT](LICENSE) — Third-party notices listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+[MIT](LICENSE) — Copyright © 2026 BELLI (`Developed by "BELLI"`). Third-party notices listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

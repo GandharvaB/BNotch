@@ -1,6 +1,6 @@
 # Draft Release Notes — BNotch `v0.1.0`
 
-Welcome to **BNotch `v0.1.0`**, the first public release of a free, open-source, local-only Dynamic Island utility for macOS and Windows.
+Welcome to **BNotch `v0.1.0`** (**Developed by "BELLI"**), the first public release of a free, open-source, local-only Dynamic Island utility for macOS and Windows.
 
 ## Highlights
 

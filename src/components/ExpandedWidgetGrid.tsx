@@ -238,6 +238,7 @@ export function ExpandedWidgetGrid() {
               </div>
             ))}
           </div>
+          <div className="bnotch-expanded-credit">{t("app.developedBy")}</div>
         </div>
       ) : (
         <div className="bnotch-widget-grid">
@@ -256,6 +257,9 @@ export function ExpandedWidgetGrid() {
               })}
             </div>
           ))}
+          <div className="bnotch-expanded-credit bnotch-expanded-credit--grid">
+            {t("app.developedBy")}
+          </div>
         </div>
       )}
     </div>

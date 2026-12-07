@@ -300,6 +300,17 @@
   color: #b91c1c;
 }
 
+.settings-about-credit {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #5eead4;
+}
+
+.settings-root[data-theme="light"] .settings-about-credit {
+  color: #0f766e;
+}
+
 .settings-about-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

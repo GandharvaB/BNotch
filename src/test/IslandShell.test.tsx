@@ -70,6 +70,7 @@ describe("App, IslandContainer & Liquid Glass", () => {
     expect(pill?.getAttribute("data-state")).toBe("expanded");
     expect(container.textContent).toContain("Clock");
     expect(container.textContent).toContain("Demo Timer");
+    expect(container.textContent).toContain('Developed by "BELLI"');
   });
 
   it("honours Reduce Transparency by switching backdrop to solid fallback", async () => {

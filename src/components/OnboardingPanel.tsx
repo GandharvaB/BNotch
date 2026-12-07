@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { useProviderStore } from "../providers/providerStore";
 import {
   completeProviderOnboarding,
@@ -19,6 +20,7 @@ function providerForPermission(kind: PermissionKind): ProviderName {
 }
 
 export function OnboardingPanel() {
+  const { t } = useTranslation();
   const permissions = useProviderStore((s) => s.permissions);
   const states = useProviderStore((s) => s.states);
   const visiblePermissions = permissions.filter((p) => p.supported_on_current_os);
@@ -97,6 +99,7 @@ export function OnboardingPanel() {
           );
         })}
       </div>
+      <div className="bnotch-expanded-credit">{t("app.developedBy")}</div>
     </div>
   );
 }
