@@ -6,5 +6,7 @@
   <string>BNotch reads upcoming calendar events so they can appear in the Dynamic Island when you enable Calendar integration.</string>
   <key>NSCalendarsUsageDescription</key>
   <string>BNotch reads upcoming calendar events so they can appear in the Dynamic Island when you enable Calendar integration.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>BNotch uses your camera locally for the optional Mirror widget only when you explicitly turn it on.</string>
 </dict>
 </plist>

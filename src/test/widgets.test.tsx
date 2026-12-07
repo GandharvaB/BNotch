@@ -295,4 +295,28 @@ describe("Media, Calendar Filters & Quick Widgets", () => {
     expect(getUserMediaMock).toHaveBeenCalledTimes(1);
     expect(container.querySelector("video.bnotch-mirror-video")).not.toBeNull();
   });
+
+  it("reports clear device-missing or denied camera errors when Mirror request fails", async () => {
+    const notFoundErr = new Error("Requested device not found");
+    notFoundErr.name = "NotFoundError";
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: vi.fn().mockResolvedValue([]),
+        getUserMedia: vi.fn().mockRejectedValue(notFoundErr),
+      },
+    });
+
+    await act(async () => {
+      root.render(<MirrorWidget />);
+      await Promise.resolve();
+    });
+
+    const reqBtn = container.querySelector('[data-testid="mirror-request-btn"]');
+    await act(async () => {
+      reqBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("No camera detected on this device.");
+  });
 });

@@ -125,6 +125,15 @@ pub trait PlatformBackend: Send + Sync {
         config: GlassRegionConfig,
     ) -> Result<(), String>;
     fn open_permission_settings(&self, kind: PermissionKind) -> Result<(), String>;
+    fn camera_permission_state(&self) -> PermissionState {
+        PermissionState::NotDetermined
+    }
+    fn request_camera_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::NotDetermined })
+    }
+    fn open_camera_settings(&self) -> Result<(), String> {
+        Err("Camera settings deep-links unsupported on this platform".into())
+    }
     fn create_providers(&self, app: &AppHandle) -> PlatformProviders;
     fn set_keyboard_focus_allowed(
         &self,

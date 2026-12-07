@@ -1,9 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  fetchCameraPermissionState,
+  isTauriRuntime,
+  openCameraSettings,
+  requestNativeCameraPermission,
+} from "../../lib/tauriBridge";
 
 type CameraPermState = "unknown" | "granted" | "prompt" | "denied";
 
 async function inspectCameraPermissionWithoutPrompt(): Promise<CameraPermState> {
+  if (isTauriRuntime()) {
+    try {
+      const osState = await fetchCameraPermissionState();
+      if (osState === "granted") return "granted";
+      if (osState === "denied" || osState === "restricted") return "denied";
+      if (osState === "not_determined") return "prompt";
+    } catch {
+      // Fall back to WebView capability probing.
+    }
+  }
+
   if (typeof navigator === "undefined" || !navigator.mediaDevices) {
     return "denied";
   }
@@ -36,12 +53,17 @@ export function MirrorWidget() {
   const streamRef = useRef<MediaStream | null>(null);
   const [permState, setPermState] = useState<CameraPermState>("prompt");
   const [active, setActive] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void inspectCameraPermissionWithoutPrompt().then((state) => {
-      if (mounted) setPermState(state);
+      if (!mounted) return;
+      setPermState(state);
+      if (state === "denied") {
+        setErrorMsg(t("widgets.mirror.osDenied"));
+      }
     });
     return () => {
       mounted = false;
@@ -50,7 +72,7 @@ export function MirrorWidget() {
         streamRef.current = null;
       }
     };
-  }, []);
+  }, [t]);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -64,13 +86,26 @@ export function MirrorWidget() {
   };
 
   const requestOrStartCamera = async () => {
+    if (busy) return;
+    setBusy(true);
     setErrorMsg(null);
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setPermState("denied");
-      setErrorMsg(t("widgets.mirror.denied"));
-      return;
-    }
     try {
+      if (isTauriRuntime()) {
+        const osState = await requestNativeCameraPermission();
+        if (osState === "denied" || osState === "restricted") {
+          setPermState("denied");
+          setActive(false);
+          setErrorMsg(t("widgets.mirror.osDenied"));
+          return;
+        }
+      }
+
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setPermState("denied");
+        setErrorMsg(t("widgets.mirror.denied"));
+        return;
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       streamRef.current = stream;
       setPermState("granted");
@@ -78,10 +113,19 @@ export function MirrorWidget() {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
-    } catch {
-      setPermState("denied");
+    } catch (err: unknown) {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setErrorMsg(t("widgets.mirror.noDevice"));
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        setErrorMsg(t("widgets.mirror.busy"));
+      } else {
+        setPermState("denied");
+        setErrorMsg(t("widgets.mirror.denied"));
+      }
       setActive(false);
-      setErrorMsg(t("widgets.mirror.denied"));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -91,6 +135,8 @@ export function MirrorWidget() {
     }
   }, [active]);
 
+  const tauriRuntime = isTauriRuntime();
+
   return (
     <div className="bnotch-widget-card" data-testid="mirror-widget-card">
       <div className="bnotch-widget-header">
@@ -99,6 +145,7 @@ export function MirrorWidget() {
           <button
             type="button"
             className="bnotch-chip-btn"
+            disabled={busy}
             onClick={() => {
               if (active) stopCamera();
               else void requestOrStartCamera();
@@ -125,14 +172,27 @@ export function MirrorWidget() {
           <div className="bnotch-peek-subtitle">
             {errorMsg ?? t("widgets.mirror.permissionHint")}
           </div>
-          <button
-            type="button"
-            className="bnotch-chip-btn bnotch-chip-btn--primary"
-            data-testid="mirror-request-btn"
-            onClick={() => void requestOrStartCamera()}
-          >
-            {t("widgets.mirror.requestAccess")}
-          </button>
+          <div className="bnotch-timer-actions">
+            <button
+              type="button"
+              className="bnotch-chip-btn bnotch-chip-btn--primary"
+              data-testid="mirror-request-btn"
+              disabled={busy}
+              onClick={() => void requestOrStartCamera()}
+            >
+              {t("widgets.mirror.requestAccess")}
+            </button>
+            {permState === "denied" && tauriRuntime ? (
+              <button
+                type="button"
+                className="bnotch-chip-btn"
+                data-testid="mirror-open-settings-btn"
+                onClick={() => void openCameraSettings()}
+              >
+                {t("widgets.mirror.openSettings")}
+              </button>
+            ) : null}
+          </div>
         </div>
       )}
     </div>

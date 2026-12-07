@@ -527,6 +527,28 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
+    fn camera_permission_state(&self) -> PermissionState {
+        PermissionState::NotDetermined
+    }
+
+    fn request_camera_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move { PermissionState::Granted })
+    }
+
+    fn open_camera_settings(&self) -> Result<(), String> {
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                w!("ms-settings:privacy-webcam"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+        Ok(())
+    }
+
     fn create_providers(&self, _app: &AppHandle) -> PlatformProviders {
         let artwork_cache = Arc::new(ArtworkPaletteCache::default());
         PlatformProviders {

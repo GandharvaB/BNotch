@@ -71,6 +71,9 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
 }
 
+#[link(name = "AVFoundation", kind = "framework")]
+extern "C" {}
+
 #[allow(dead_code)]
 struct SendObserver(Retained<AnyObject>);
 // AppKit notification/monitor tokens are held only for process lifetime retention.
@@ -326,6 +329,50 @@ fn ensure_or_update_glass_view(
     Ok(())
 }
 
+fn enable_wk_media_devices(wk_ptr: *mut c_void) {
+    let Some(ptr) = NonNull::new(wk_ptr.cast::<AnyObject>()) else {
+        return;
+    };
+    unsafe {
+        let wk_webview = ptr.as_ref();
+        let cfg: Option<Retained<AnyObject>> = msg_send![wk_webview, configuration];
+        let Some(cfg) = cfg else {
+            return;
+        };
+        let prefs: Option<Retained<AnyObject>> = msg_send![&*cfg, preferences];
+        let Some(prefs) = prefs else {
+            return;
+        };
+        let can_get: Bool = msg_send![&*prefs, respondsToSelector: sel!(_mediaDevicesEnabled)];
+        let can_set: Bool = msg_send![&*prefs, respondsToSelector: sel!(_setMediaDevicesEnabled:)];
+        if !can_get.as_bool() || !can_set.as_bool() {
+            return;
+        }
+        let already: Bool = msg_send![&*prefs, _mediaDevicesEnabled];
+        if !already.as_bool() {
+            let _: () = msg_send![&*prefs, _setMediaDevicesEnabled: Bool::YES];
+            // Changing WKPreferences takes effect on the next navigation/reload.
+            let _: *mut AnyObject = msg_send![wk_webview, reload];
+        }
+    }
+}
+
+fn macos_camera_auth_status() -> PermissionState {
+    let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
+        return PermissionState::Unsupported;
+    };
+    let media_type = NSString::from_str("vide");
+    let raw_status: isize =
+        unsafe { msg_send![cls, authorizationStatusForMediaType: &*media_type] };
+    match raw_status {
+        0 => PermissionState::NotDetermined,
+        1 => PermissionState::Restricted,
+        2 => PermissionState::Denied,
+        3 => PermissionState::Granted,
+        _ => PermissionState::NotDetermined,
+    }
+}
+
 fn configure_ns_window(win: &WebviewWindow, ns_window_ptr: *mut c_void) -> Result<(), String> {
     let ptr = NonNull::new(ns_window_ptr.cast::<NSWindow>())
         .ok_or_else(|| "null NSWindow pointer".to_string())?;
@@ -383,6 +430,10 @@ impl PlatformBackend for MacosBackend {
     }
 
     fn configure_island_window(&self, window: &WebviewWindow) -> Result<(), String> {
+        let _ = window.with_webview(|platform_webview| {
+            enable_wk_media_devices(platform_webview.inner());
+        });
+
         let win = window.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         window
@@ -618,6 +669,59 @@ impl PlatformBackend for MacosBackend {
             .arg(target)
             .spawn()
             .map_err(|e| format!("failed to open System Settings: {e}"))?;
+        Ok(())
+    }
+
+    fn camera_permission_state(&self) -> PermissionState {
+        macos_camera_auth_status()
+    }
+
+    fn request_camera_permission(&self) -> ProviderFuture<'_, PermissionState> {
+        Box::pin(async move {
+            let current = macos_camera_auth_status();
+            if current != PermissionState::NotDetermined {
+                return current;
+            }
+
+            let Some(cls) = AnyClass::get(c"AVCaptureDevice") else {
+                return PermissionState::Unsupported;
+            };
+
+            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+            let tx_slot = Arc::new(Mutex::new(Some(tx)));
+            std::thread::spawn(move || unsafe {
+                let media_type = NSString::from_str("vide");
+                let tx_clone = tx_slot.clone();
+                let block = RcBlock::new(move |granted: Bool| {
+                    if let Ok(mut guard) = tx_clone.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(granted.as_bool());
+                        }
+                    }
+                });
+                let ptr = (&*block as *const block2::DynBlock<dyn Fn(Bool)>).cast_mut();
+                let _: () =
+                    msg_send![cls, requestAccessForMediaType: &*media_type, completionHandler: ptr];
+            });
+
+            let granted = tokio::time::timeout(Duration::from_secs(45), rx)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or(false);
+            if granted {
+                PermissionState::Granted
+            } else {
+                macos_camera_auth_status()
+            }
+        })
+    }
+
+    fn open_camera_settings(&self) -> Result<(), String> {
+        std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
+            .spawn()
+            .map_err(|e| format!("failed to open Camera privacy settings: {e}"))?;
         Ok(())
     }
 

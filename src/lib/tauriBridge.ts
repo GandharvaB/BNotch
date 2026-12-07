@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { PermissionState } from "../types/generated";
 import type {
   DisplayMode,
   GlassCapabilities,
@@ -55,6 +56,25 @@ export async function openSettingsWindow(): Promise<void> {
     return;
   }
   await invoke("open_settings_window");
+}
+
+export async function fetchCameraPermissionState(): Promise<PermissionState> {
+  if (!isTauriRuntime()) {
+    return "not_determined";
+  }
+  return invoke<PermissionState>("get_camera_permission");
+}
+
+export async function requestNativeCameraPermission(): Promise<PermissionState> {
+  if (!isTauriRuntime()) {
+    return "granted";
+  }
+  return invoke<PermissionState>("request_camera_permission");
+}
+
+export async function openCameraSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_camera_settings");
 }
 
 export async function fetchGlassCapabilities(): Promise<GlassCapabilities> {

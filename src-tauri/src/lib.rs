@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tauri::webview::{PermissionKind as WebviewPermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -162,6 +163,21 @@ fn open_permission_settings(
 ) -> Result<(), String> {
     let mgr = state.provider_manager()?;
     mgr.open_permission_settings(kind)
+}
+
+#[tauri::command]
+fn get_camera_permission(state: State<'_, AppState>) -> PermissionState {
+    state.backend.camera_permission_state()
+}
+
+#[tauri::command]
+async fn request_camera_permission(state: State<'_, AppState>) -> Result<PermissionState, String> {
+    Ok(state.backend.request_camera_permission().await)
+}
+
+#[tauri::command]
+fn open_camera_settings(state: State<'_, AppState>) -> Result<(), String> {
+    state.backend.open_camera_settings()
 }
 
 #[tauri::command]
@@ -647,6 +663,15 @@ pub fn run() {
                 })
                 .build(),
         )
+        .on_permission_request(|webview, kind| {
+            let label = webview.label();
+            let is_island = label == ISLAND_WINDOW_LABEL || label.starts_with("island-display-");
+            if is_island && kind == WebviewPermissionKind::Camera {
+                PermissionResponse::Allow
+            } else {
+                PermissionResponse::Default
+            }
+        })
         .manage(AppState {
             backend: backend.clone(),
             hit_test: hit_test.clone(),
@@ -667,6 +692,9 @@ pub fn run() {
             get_permissions,
             request_permission,
             open_permission_settings,
+            get_camera_permission,
+            request_camera_permission,
+            open_camera_settings,
             get_calendar_ics_urls,
             add_calendar_ics_url,
             remove_calendar_ics_url,

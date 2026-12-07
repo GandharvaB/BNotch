@@ -115,7 +115,11 @@
         "permissionHint": "Camera remains off until you grant access.",
         "startCamera": "Turn On Mirror",
         "stopCamera": "Turn Off Mirror",
-        "denied": "Camera permission denied or unavailable."
+        "denied": "Camera permission denied or unavailable.",
+        "osDenied": "Camera access is disabled in OS privacy settings.",
+        "noDevice": "No camera detected on this device.",
+        "busy": "Camera is currently in use by another app.",
+        "openSettings": "Open Camera Settings"
       }
     },
     "settings": {

@@ -100,7 +100,7 @@ BNotch **never prompts for OS permissions on first launch** and transmits **zero
 | Permission | Feature | Required? | Scope & Privacy |
 | --- | --- | --- | --- |
 | **Calendar (`EventKit`)** | Upcoming Calendar widget & compact reminder pill | Opt-in only | Read-only local event query when Calendar widget is enabled (`macOS`). Windows uses user-configured `.ics` URLs directly. |
-| **Camera** | Webcam Mirror quick widget | Opt-in only | Accessed only after clicking "Enable Camera" inside Mirror; frames never leave memory or get saved/uploaded. |
+| **Camera** | Webcam Mirror quick widget | Opt-in only | Accessed only after clicking "Request Camera Access" inside Mirror (`NSCameraUsageDescription` on macOS); frames never leave memory or get saved/uploaded. |
 | **System Events / AppleScript** | Fallback Now Playing (`Music` / `Spotify`) | macOS only, if adapter absent | Queries current track metadata and triggers play/pause/skip only when active. |
 | **Network (User-Initiated)** | `.ics` calendar subscriptions & Update checks | Opt-in only | `.ics` feeds validate URL scheme (`http`/`https`), size (`<= 2 MB`), and block loopback/private/link-local hosts. **Copy Diagnostics** stays 100% offline. |
 
