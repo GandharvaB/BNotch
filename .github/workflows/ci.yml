@@ -89,4 +89,5 @@ jobs:
         run: cargo test --target ${{ matrix.target }}
 
       - name: Build unsigned CI bundle
+        shell: bash
         run: pnpm tauri build --no-sign --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
